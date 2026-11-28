@@ -1,0 +1,52 @@
+name: JRA Weekly DB Updater
+
+on:
+  schedule:
+    # 日本時間(JST)の月曜・火曜 朝6:00に自動起動（祝日の月曜開催にも対応）
+    - cron: '0 21 * * 0,1'
+  workflow_dispatch:
+    inputs:
+      lookback_days:
+        description: '過去何日分の未反映レースを取得するか（標準10日）'
+        required: false
+        default: '10'
+
+permissions:
+  contents: write
+
+jobs:
+  update-db:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Update JRA DB (parquet & json)
+        run: |
+          DAYS="${{ github.event.inputs.lookback_days }}"
+          if [ -z "$DAYS" ]; then DAYS="10"; fi
+          python update_db.py "$DAYS"
+
+      - name: Commit & Push updated DB files
+        run: |
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          git add horse_last5.parquet horse_summary.parquet entity_stats.json feature_config.json
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: weekly JRA DB update ($(TZ='Asia/Tokyo' date '+%Y-%m-%d %H:%M JST'))"
+            git pull --rebase origin main || true
+            git push
+          else
+            echo "更新対象のファイル変更はありませんでした。"
+          fi
