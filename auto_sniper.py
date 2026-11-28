@@ -1,0 +1,216 @@
+import os
+import sys
+import json
+import time
+import random
+from datetime import datetime
+
+import pandas as pd
+
+from sniper_engine import (
+    JST,
+    DEFAULT_SNIPER_RULES,
+    JRASniperAI,
+    now_jst,
+    fetch_kaisai_races,
+    fetch_shutuba,
+    fetch_realtime_odds,
+    fetch_race_payoffs,
+)
+
+LOG_FILE = "sniper_log.csv"
+LOG_COLUMNS = [
+    "recorded_at", "date", "race_id", "place_name", "race_num", "race_name",
+    "surface", "distance", "race_class", "post_time", "bet_type", "odds_source",
+    "combos", "odds_list", "stakes", "total_stake", "prob_sum", "syn_odds",
+    "syn_ev", "bets_json", "status", "hit", "payout", "profit", "settled_at",
+]
+
+
+def load_log() -> pd.DataFrame:
+    if os.path.exists(LOG_FILE):
+        df = pd.read_csv(LOG_FILE, dtype={"race_id": str, "combos": str, "odds_list": str, "stakes": str})
+        for col in LOG_COLUMNS:
+            if col not in df.columns:
+                df[col] = ""
+        return df[LOG_COLUMNS]
+    return pd.DataFrame(columns=LOG_COLUMNS)
+
+
+def save_log(df: pd.DataFrame):
+    df[LOG_COLUMNS].to_csv(LOG_FILE, index=False, encoding="utf-8-sig")
+
+
+def parse_post_dt(date_str: str, post_time: str):
+    if not date_str or not post_time:
+        return None
+    try:
+        dt = datetime.strptime(f"{date_str} {post_time}", "%Y-%m-%d %H:%M")
+        return dt.replace(tzinfo=JST)
+    except Exception:
+        return None
+
+
+def settle_pending_rows(df_log: pd.DataFrame, current_dt: datetime) -> int:
+    """未採点(PENDING)のレースについて、発走12分後以降に確定払戻金を取得して自動採点"""
+    pending_idx = df_log.index[df_log["status"] == "PENDING"].tolist()
+    if not pending_idx:
+        return 0
+
+    settled_count = 0
+    payoff_cache = {}
+
+    for idx in pending_idx:
+        row = df_log.loc[idx]
+        rid = str(row["race_id"])
+        pdt = parse_post_dt(str(row["date"]), str(row["post_time"]))
+        if pdt is not None and (current_dt - pdt).total_seconds() < 12 * 60:
+            continue
+
+        if rid not in payoff_cache:
+            payoff_cache[rid] = fetch_race_payoffs(rid)
+            time.sleep(random.uniform(0.4, 0.8))
+
+        payoffs = payoff_cache[rid]
+        if not payoffs:
+            continue
+
+        btype = str(row["bet_type"])
+        try:
+            bets = json.loads(str(row["bets_json"]))
+        except Exception:
+            continue
+
+        total_payout = 0
+        for b in bets:
+            pay_per_100 = payoffs.get((btype, str(b["combo"])), 0)
+            if pay_per_100 > 0:
+                total_payout += int((int(b["stake"]) // 100) * pay_per_100)
+
+        cost = int(float(row["total_stake"]))
+        profit = total_payout - cost
+        df_log.at[idx, "status"] = "SETTLED"
+        df_log.at[idx, "hit"] = 1 if total_payout > 0 else 0
+        df_log.at[idx, "payout"] = total_payout
+        df_log.at[idx, "profit"] = profit
+        df_log.at[idx, "settled_at"] = current_dt.strftime("%Y-%m-%d %H:%M:%S")
+        settled_count += 1
+        print(f"🧾 自動採点完了: {row['place_name']}{row['race_num']}R [{btype}] 払戻 {total_payout:,}円 (損益 {profit:+,}円)")
+
+    return settled_count
+
+
+def run_robot():
+    current_dt = now_jst()
+    today_str = current_dt.strftime("%Y%m%d")
+    force_mode = "--force" in sys.argv
+    print(f"🤖 JRA自動検証ロボット起動: {current_dt.strftime('%Y-%m-%d %H:%M:%S')} JST (force={force_mode})")
+
+    df_log = load_log()
+
+    # 1. 終了レースの自動採点
+    settled_cnt = settle_pending_rows(df_log, current_dt)
+
+    # 2. 本日のJRA開催レースを取得
+    races = fetch_kaisai_races(today_str)
+    if not races:
+        print(f"ℹ️ 本日({today_str})のJRA開催レースは見つかりませんでした。")
+        if settled_cnt > 0 or not os.path.exists(LOG_FILE):
+            save_log(df_log)
+        return
+
+    print(f"🏇 本日のJRA開催: 全{len(races)}レース検出")
+
+    # 締切前スナイプ対象（発走2分前〜25分前）のレースを抽出
+    existing_keys = set(zip(df_log["race_id"].astype(str), df_log["bet_type"].astype(str)))
+    target_races = []
+    for r in races:
+        pdt = parse_post_dt(r["date"], r["post_time"])
+        if pdt is None:
+            continue
+        mins_left = (pdt - current_dt).total_seconds() / 60.0
+        if (2.0 <= mins_left <= 25.0) or (force_mode and mins_left >= 2.0):
+            target_races.append((r, mins_left))
+
+    print(f"🎯 今回スキャン対象（締切前レース）: {len(target_races)}レース")
+
+    new_records = []
+    if target_races:
+        ai = JRASniperAI(model_dir=".")
+        for r, mins_left in target_races:
+            rid = r["race_id"]
+            if all((rid, bt) in existing_keys for bt in DEFAULT_SNIPER_RULES):
+                continue
+
+            meta, horses = fetch_shutuba(rid, race_date=r["date"])
+            if not meta or not horses:
+                continue
+            if meta["surface"] == "障害" or meta["race_class"] == "新馬":
+                print(f"⏭️ {meta['place_name']}{meta['race_num']}R ({meta['race_class']}/{meta['surface']}): 対象外スキップ")
+                continue
+
+            win_odds, umaren_odds, wide_odds = fetch_realtime_odds(rid)
+            if not win_odds:
+                print(f"⚠️ {meta['place_name']}{meta['race_num']}R: リアルオッズ未取得のためスキップ")
+                continue
+
+            df_pred = ai.predict_race(meta, horses, win_odds)
+            signals = ai.evaluate_sniper(df_pred, umaren_odds, wide_odds, rules=DEFAULT_SNIPER_RULES, budget=10000)
+
+            if not signals:
+                print(f"👀 {meta['place_name']}{meta['race_num']}R (発走{mins_left:.0f}分前): 合格条件なし（見送り）")
+            else:
+                for sig in signals:
+                    bt = sig["bet_type"]
+                    if (rid, bt) in existing_keys:
+                        continue
+                    if sig["odds_source"] != "REAL":
+                        print(f"⚠️ {meta['place_name']}{meta['race_num']}R [{bt}]: リアルオッズ未取得のため記録見送り")
+                        continue
+                    combos_str = " / ".join(b["combo"] for b in sig["bets"])
+                    odds_str = " / ".join(f"{b['odds']:.1f}" for b in sig["bets"])
+                    stakes_str = " / ".join(f"{b['stake']}" for b in sig["bets"])
+                    new_records.append({
+                        "recorded_at": current_dt.strftime("%Y-%m-%d %H:%M:%S"),
+                        "date": meta["date"],
+                        "race_id": rid,
+                        "place_name": meta["place_name"],
+                        "race_num": meta["race_num"],
+                        "race_name": meta["race_name"],
+                        "surface": meta["surface"],
+                        "distance": meta["distance"],
+                        "race_class": meta["race_class"],
+                        "post_time": meta["post_time"],
+                        "bet_type": bt,
+                        "odds_source": sig["odds_source"],
+                        "combos": combos_str,
+                        "odds_list": odds_str,
+                        "stakes": stakes_str,
+                        "total_stake": sig["total_stake"],
+                        "prob_sum": sig["prob_sum"],
+                        "syn_odds": sig["syn_odds"],
+                        "syn_ev": sig["syn_ev"],
+                        "bets_json": json.dumps(sig["bets"], ensure_ascii=False),
+                        "status": "PENDING",
+                        "hit": "",
+                        "payout": 0,
+                        "profit": 0,
+                        "settled_at": "",
+                    })
+                    existing_keys.add((rid, bt))
+                    print(f"🔥 スナイプ記録: {meta['place_name']}{meta['race_num']}R [{bt}] {combos_str} (EV={sig['syn_ev']:.2f}, 合成={sig['syn_odds']:.2f}倍)")
+
+            time.sleep(random.uniform(0.6, 1.2))
+
+    if new_records:
+        df_log = pd.concat([df_log, pd.DataFrame(new_records)], ignore_index=True)
+
+    if new_records or settled_cnt > 0 or not os.path.exists(LOG_FILE):
+        save_log(df_log)
+        print(f"💾 {LOG_FILE} 更新完了（新規記録: {len(new_records)}件 / 新規採点: {settled_cnt}件 / 累計: {len(df_log)}件）")
+    else:
+        print("✅ 今回は新規記録・採点ともにありませんでした。")
+
+
+if __name__ == "__main__":
+    run_robot()
