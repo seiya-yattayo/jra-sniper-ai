@@ -36,6 +36,14 @@ st.markdown("""
 }
 .signal-title { font-size: 1.05rem; font-weight: 700; color: #4ade80; margin-bottom: 6px; }
 .signal-meta  { font-size: 0.88rem; color: #cbd5e1; margin-bottom: 8px; }
+/* スマホでラジオボタンを押しやすいチップ型にする */
+div[role="radiogroup"] { gap: 0.35rem; flex-wrap: wrap; }
+div[role="radiogroup"] label {
+    background-color: #f1f5f9;
+    padding: 6px 12px;
+    border-radius: 8px;
+    border: 1px solid #cbd5e1;
+}
 </style>
 """, unsafe_allow_html=True)
 
@@ -47,7 +55,8 @@ def load_ai():
 
 ai = load_ai()
 st.title("🎯 JRA AIスナイパー v4")
-st.caption(f"6年分×血統×LGB/CB合議ハイブリッドAI｜学習データ最新日: {ai.cfg.get('trained_until', '-')}")
+updated_date = ai.cfg.get("data_updated_until", ai.cfg.get("trained_until", "-"))
+st.caption(f"6年分×血統×LGB/CB合議ハイブリッドAI｜最新データ日: {updated_date}")
 
 tab1, tab2, tab3 = st.tabs(["⚡ リアルタイム予想", "📊 自動検証ロボット成績", "⚙️ スナイパー設定"])
 
@@ -56,7 +65,7 @@ tab1, tab2, tab3 = st.tabs(["⚡ リアルタイム予想", "📊 自動検証�
 # ==========================================
 with tab3:
     st.subheader("スナイパー合格基準（1レース予算・期待値）")
-    budget = st.number_input("1レース投資予算（円）", min_value=1000, max_value=100000, value=10000, step=1000)
+    budget = st.number_input("1レース投資予算（円）", min_value=1000, max_value=100000, value=1000, step=1000)
 
     col_w, col_s, col_u = st.columns(3)
     with col_w:
@@ -64,19 +73,19 @@ with tab3:
         w_ev = st.number_input("ワイド EV下限", 0.80, 2.00, DEFAULT_SNIPER_RULES["ワイド"]["min_ev"], 0.05)
         w_pr = st.number_input("ワイド 的中率下限", 0.10, 0.80, DEFAULT_SNIPER_RULES["ワイド"]["min_prob_sum"], 0.05)
         w_mo = st.number_input("ワイド 最大オッズ", 5.0, 50.0, DEFAULT_SNIPER_RULES["ワイド"]["max_odds"], 1.0)
-        w_pt = st.selectbox("ワイド 最大点数", [1, 2, 3], index=1)
+        w_pt = st.radio("ワイド 最大点数", [1, 2, 3], index=1, horizontal=True)
     with col_s:
         st.markdown("**単勝（厳選）**")
         s_ev = st.number_input("単勝 EV下限", 0.80, 2.00, DEFAULT_SNIPER_RULES["単勝"]["min_ev"], 0.05)
         s_pr = st.number_input("単勝 的中率下限", 0.05, 0.60, DEFAULT_SNIPER_RULES["単勝"]["min_prob_sum"], 0.05)
         s_mo = st.number_input("単勝 最大オッズ", 5.0, 50.0, DEFAULT_SNIPER_RULES["単勝"]["max_odds"], 1.0)
-        s_pt = st.selectbox("単勝 最大点数", [1, 2, 3], index=1)
+        s_pt = st.radio("単勝 最大点数", [1, 2, 3], index=1, horizontal=True)
     with col_u:
         st.markdown("**馬連（中穴）**")
         u_ev = st.number_input("馬連 EV下限", 0.80, 2.00, DEFAULT_SNIPER_RULES["馬連"]["min_ev"], 0.05)
         u_pr = st.number_input("馬連 的中率下限", 0.05, 0.50, DEFAULT_SNIPER_RULES["馬連"]["min_prob_sum"], 0.05)
         u_mo = st.number_input("馬連 最大オッズ", 10.0, 100.0, DEFAULT_SNIPER_RULES["馬連"]["max_odds"], 5.0)
-        u_pt = st.selectbox("馬連 最大点数", [1, 2, 3], index=1)
+        u_pt = st.radio("馬連 最大点数", [1, 2, 3], index=1, horizontal=True)
 
     active_rules = {
         "ワイド": {"min_ev": w_ev, "min_prob_sum": w_pr, "min_odds": 2.0, "max_odds": w_mo, "max_points": w_pt},
@@ -147,14 +156,26 @@ with tab1:
 
         st.divider()
         st.subheader("🔎 個別レースの詳細診断")
-        race_labels = [
-            f"{r['post_time'] or '--:--'} | {r['place_name']}{r['race_num']}R {r['race_name']}"
-            for r in races
-        ]
-        sel_idx = st.selectbox("レースを選択", range(len(races)), format_func=lambda i: race_labels[i])
+
+        # スマホでキーパッドが出ないボタン選択UI（競馬場 → レース番号）
+        places = list(dict.fromkeys(r["place_name"] for r in races))
+        sel_place = st.radio("① 競馬場を選択", places, horizontal=True)
+
+        place_races = sorted(
+            [r for r in races if r["place_name"] == sel_place],
+            key=lambda x: x["race_num"],
+        )
+        race_nums = [r["race_num"] for r in place_races]
+        sel_rnum = st.radio(
+            "② レース番号を選択",
+            race_nums,
+            format_func=lambda n: f"{n}R",
+            horizontal=True,
+        )
+        r = next(x for x in place_races if x["race_num"] == sel_rnum)
+        st.caption(f"選択中: **{r['place_name']}{r['race_num']}R {r['race_name']}**（発走 {r['post_time'] or '--:--'}）")
 
         if st.button("🎯 このレースをAI診断する", use_container_width=True):
-            r = races[sel_idx]
             with st.spinner(f"{r['place_name']}{r['race_num']}R の出馬表とリアルタイムオッズを取得中..."):
                 meta, horses = fetch_shutuba(r["race_id"], race_date=r["date"])
                 w_o, u_o, wi_o = fetch_realtime_odds(r["race_id"])
