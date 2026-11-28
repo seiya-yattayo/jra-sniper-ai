@@ -1,0 +1,52 @@
+name: JRA Auto Sniper Robot
+
+on:
+  schedule:
+    # 日本時間(JST)の土曜・日曜 9:00〜17:45 に15分おきで自動起動（UTC 0:00〜8:45）
+    - cron: '*/15 0-8 * * 6,0'
+  workflow_dispatch:
+    inputs:
+      force_scan:
+        description: 'テスト用：発走前の全レースを強制スキャンする(true/false)'
+        required: false
+        default: 'false'
+
+permissions:
+  contents: write
+
+jobs:
+  run-sniper:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run JRA Auto Sniper & Scorer
+        run: |
+          if [ "${{ github.event.inputs.force_scan }}" = "true" ]; then
+            python auto_sniper.py --force
+          else
+            python auto_sniper.py
+          fi
+
+      - name: Commit & Push updated sniper_log.csv
+        run: |
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          if [ -f sniper_log.csv ]; then
+            git add sniper_log.csv
+            git diff --staged --quiet || git commit -m "chore: update JRA sniper log ($(TZ='Asia/Tokyo' date '+%Y-%m-%d %H:%M JST'))"
+            git pull --rebase origin main || true
+            git push
+          fi
