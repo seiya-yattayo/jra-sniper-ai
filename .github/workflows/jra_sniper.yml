@@ -2,8 +2,10 @@ name: JRA Auto Sniper Robot
 
 on:
   schedule:
-    # 日本時間(JST)の土曜・日曜 9:00〜17:45 に15分おきで自動起動（UTC 0:00〜8:45）
+    # 日本時間(JST)の土日 09:00〜17:45 に15分おきに自動巡回
     - cron: '*/15 0-8 * * 6,0'
+    # 日本時間(JST)の土日 18:15 に最終レースの確定採点を実施
+    - cron: '15 9 * * 6,0'
   workflow_dispatch:
     inputs:
       force_scan:
