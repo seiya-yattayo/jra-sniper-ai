@@ -2,6 +2,7 @@ import os
 import json
 import time
 import random
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import numpy as np
 import pandas as pd
@@ -54,6 +55,59 @@ def load_ai():
     return JRASniperAI(model_dir=".")
 
 
+@st.cache_data(ttl=300)
+def get_races_cached(d_str):
+    return fetch_kaisai_races(d_str)
+
+
+@st.cache_data(ttl=300)
+def get_race_base_cached(race_id, race_date):
+    """出馬表とリアルオッズをまとめて取得（5分間キャッシュ）"""
+    meta, horses = fetch_shutuba(race_id, race_date=race_date)
+    if not meta or not horses or meta["surface"] == "障害" or meta["race_class"] == "新馬":
+        return None
+    w_o, u_o, wi_o = fetch_realtime_odds(race_id)
+    if not w_o:
+        return None
+    return (meta, horses, w_o, u_o, wi_o)
+
+
+@st.cache_data(ttl=300)
+def get_payoffs_cached(race_id):
+    """確定払戻金を取得（5分間キャッシュ）"""
+    return fetch_race_payoffs(race_id)
+
+
+def fetch_races_parallel(race_list, progress_bar=None, label_prefix="取得中"):
+    """複数レースの出馬表・オッズを並列（5同時）で高速取得"""
+    results = {}
+    total = len(race_list)
+    if total == 0:
+        return results
+
+    with ThreadPoolExecutor(max_workers=5) as ex:
+        future_map = {
+            ex.submit(get_race_base_cached, r["race_id"], r["date"]): r
+            for r in race_list
+        }
+        done_cnt = 0
+        for fut in as_completed(future_map):
+            r = future_map[fut]
+            done_cnt += 1
+            if progress_bar is not None:
+                progress_bar.progress(
+                    done_cnt / total,
+                    text=f"{label_prefix}: {r['place_name']}{r['race_num']}R ({done_cnt}/{total})",
+                )
+            try:
+                data = fut.result()
+                if data is not None:
+                    results[r["race_id"]] = data
+            except Exception:
+                pass
+    return results
+
+
 ai = load_ai()
 st.title("🎯 JRA AIスナイパー v4")
 updated_date = ai.cfg.get("data_updated_until", ai.cfg.get("trained_until", "-"))
@@ -102,10 +156,6 @@ with tab1:
     sel_date = st.date_input("開催日", value=today_dt, key="tab1_date")
     date_yyyymmdd = sel_date.strftime("%Y%m%d")
 
-    @st.cache_data(ttl=300)
-    def get_races_cached(d_str):
-        return fetch_kaisai_races(d_str)
-
     races = get_races_cached(date_yyyymmdd)
     if not races:
         st.info(f"📅 {sel_date.strftime('%Y/%m/%d')} のJRA開催レースは見つかりませんでした（土日を選んでください）。")
@@ -124,16 +174,16 @@ with tab1:
             if not upcoming:
                 st.warning("発走前のレースがありません。終了済みレースの勝敗一覧は「📊 確定精査・勝敗一覧」タブから確認できます。")
             else:
-                prog = st.progress(0, text="リアルタイムオッズで全レース解析中...")
+                prog = st.progress(0, text="並列で高速スキャン中...")
+                fetched = fetch_races_parallel(upcoming, progress_bar=prog, label_prefix="高速スキャン中")
+                prog.empty()
+
                 found_any = False
-                for i, r in enumerate(upcoming):
-                    prog.progress((i + 1) / len(upcoming), text=f"解析中: {r['place_name']}{r['race_num']}R {r['race_name']} ({i+1}/{len(upcoming)})")
-                    meta, horses = fetch_shutuba(r["race_id"], race_date=r["date"])
-                    if not meta or meta["surface"] == "障害" or meta["race_class"] == "新馬":
+                for r in upcoming:
+                    data = fetched.get(r["race_id"])
+                    if not data:
                         continue
-                    w_o, u_o, wi_o = fetch_realtime_odds(r["race_id"])
-                    if not w_o:
-                        continue
+                    meta, horses, w_o, u_o, wi_o = data
                     df_p = ai.predict_race(meta, horses, w_o)
                     sigs = ai.evaluate_sniper(df_p, u_o, wi_o, rules=active_rules, budget=int(budget))
                     if sigs:
@@ -150,8 +200,6 @@ with tab1:
                                 <div>{bets_html}</div>
                             </div>
                             """, unsafe_allow_html=True)
-                    time.sleep(random.uniform(0.25, 0.5))
-                prog.empty()
                 if not found_any:
                     st.info("👀 現時点でスナイパー合格基準を満たすレースはありません（見送り推奨）。")
 
@@ -192,7 +240,7 @@ with tab1:
                 sigs = ai.evaluate_sniper(df_p, u_o, wi_o, rules=active_rules, budget=int(budget))
 
                 if sigs:
-                    payoffs = fetch_race_payoffs(r["race_id"])
+                    payoffs = get_payoffs_cached(r["race_id"])
                     for sig in sigs:
                         st.success(f"🔥 【{sig['bet_type']} 合格】 合成EV: {sig['syn_ev']:.2f} / 合成オッズ: {sig['syn_odds']:.2f}倍 / 合算AI確率: {sig['prob_sum']*100:.1f}% ({sig['odds_source']})")
                         if payoffs:
@@ -228,11 +276,11 @@ with tab1:
                 )
 
 # ==========================================
-# タブ2：確定精査・期待値クリアレース勝敗一覧
+# タブ2：確定精査・期待値クリアレース勝敗一覧（並列高速版）
 # ==========================================
 with tab2:
     st.subheader("📋 期待値ありレース 確定精査・勝敗一覧")
-    st.caption("指定日の全レースを解析し、期待値基準を満たしたレースの勝敗・払戻を一覧表示します。")
+    st.caption("指定日の全レースを並列解析し、期待値基準を満たしたレースの勝敗・払戻を一覧表示します。")
 
     d_col1, d_col2 = st.columns([2, 2])
     with d_col1:
@@ -242,28 +290,45 @@ with tab2:
         run_audit = st.button("🔍 この日の期待値ありレースを一括精査", use_container_width=True, type="primary")
 
     if run_audit:
+        t0 = time.time()
         audit_yyyymmdd = audit_date.strftime("%Y%m%d")
-        audit_races = fetch_kaisai_races(audit_yyyymmdd)
+        audit_races = get_races_cached(audit_yyyymmdd)
         if not audit_races:
             st.warning(f"📅 {audit_date.strftime('%Y/%m/%d')} のJRA開催レースは見つかりませんでした（土日を選んでください）。")
         else:
-            prog = st.progress(0, text="全レースの期待値判定と確定結果を取得中...")
-            rows = []
-            for i, r in enumerate(audit_races):
-                prog.progress((i + 1) / len(audit_races), text=f"精査中: {r['place_name']}{r['race_num']}R ({i+1}/{len(audit_races)})")
-                meta, horses = fetch_shutuba(r["race_id"], race_date=r["date"])
-                if not meta or not horses or meta["surface"] == "障害" or meta["race_class"] == "新馬":
+            # ステップ1：全レースの出馬表・オッズを並列取得
+            prog = st.progress(0, text="全レースのデータを並列取得中...")
+            fetched = fetch_races_parallel(audit_races, progress_bar=prog, label_prefix="データ取得中")
+
+            # ステップ2：AI判定で「期待値あり」のレースだけを抽出
+            prog.progress(0.85, text="AI期待値判定を実行中...")
+            matched = []
+            for r in audit_races:
+                data = fetched.get(r["race_id"])
+                if not data:
                     continue
-                w_o, u_o, wi_o = fetch_realtime_odds(r["race_id"])
-                if not w_o:
-                    continue
+                meta, horses, w_o, u_o, wi_o = data
                 df_p = ai.predict_race(meta, horses, w_o)
                 sigs = ai.evaluate_sniper(df_p, u_o, wi_o, rules=active_rules, budget=int(budget))
-                if not sigs:
-                    time.sleep(random.uniform(0.15, 0.3))
-                    continue
+                if sigs:
+                    matched.append((r["race_id"], meta, sigs))
 
-                payoffs = fetch_race_payoffs(r["race_id"])
+            # ステップ3：期待値ありのレースだけ確定払戻金を並列取得
+            payoff_map = {}
+            if matched:
+                prog.progress(0.92, text=f"期待値あり {len(matched)}レースの確定結果を取得中...")
+                with ThreadPoolExecutor(max_workers=5) as ex:
+                    pf_futures = {ex.submit(get_payoffs_cached, rid): rid for rid, _, _ in matched}
+                    for fut in as_completed(pf_futures):
+                        rid = pf_futures[fut]
+                        try:
+                            payoff_map[rid] = fut.result()
+                        except Exception:
+                            payoff_map[rid] = {}
+
+            rows = []
+            for rid, meta, sigs in matched:
+                payoffs = payoff_map.get(rid) or {}
                 for sig in sigs:
                     combos_str = " / ".join(b["combo"] for b in sig["bets"])
                     cost = int(sig["total_stake"])
@@ -297,15 +362,18 @@ with tab2:
                         "status": status,
                         "hit": hit,
                     })
-                time.sleep(random.uniform(0.2, 0.4))
+
             prog.empty()
+            elapsed = time.time() - t0
             st.session_state["audit_results"] = pd.DataFrame(rows)
             st.session_state["audit_date_label"] = audit_date.strftime("%Y/%m/%d")
+            st.session_state["audit_elapsed"] = elapsed
 
     if "audit_results" in st.session_state:
         df_res = st.session_state["audit_results"]
         date_lbl = st.session_state.get("audit_date_label", "")
-        st.markdown(f"#### 📅 {date_lbl} の精査結果")
+        elapsed_sec = st.session_state.get("audit_elapsed", 0.0)
+        st.markdown(f"#### 📅 {date_lbl} の精査結果（所要 {elapsed_sec:.1f}秒）")
 
         if df_res.empty:
             st.info("👀 この日は期待値基準を満たしたレースがありませんでした。")
