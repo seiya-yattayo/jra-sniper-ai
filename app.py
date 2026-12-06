@@ -58,7 +58,7 @@ st.title("🎯 JRA AIスナイパー v4")
 updated_date = ai.cfg.get("data_updated_until", ai.cfg.get("trained_until", "-"))
 st.caption(f"6年分×血統×LGB/CB合議ハイブリッドAI｜最新データ日: {updated_date}")
 
-tab1, tab2, tab3 = st.tabs(["⚡ リアルタイム予想", "📊 自動検証ロボット成績", "⚙️ スナイパー設定"])
+tab1, tab2, tab3 = st.tabs(["⚡ リアルタイム予想", "📊 確定精査・勝敗一覧", "⚙️ スナイパー設定"])
 
 # ==========================================
 # タブ3（設定値を先に定義）
@@ -157,7 +157,6 @@ with tab1:
         st.divider()
         st.subheader("🔎 個別レースの詳細診断")
 
-        # スマホでキーパッドが出ないボタン選択UI（競馬場 → レース番号）
         places = list(dict.fromkeys(r["place_name"] for r in races))
         sel_place = st.radio("① 競馬場を選択", places, horizontal=True)
 
@@ -216,63 +215,116 @@ with tab1:
                 )
 
 # ==========================================
-# タブ2：自動検証ロボット成績（リアルオッズ蓄積ログ）
+# タブ2：確定精査・期待値クリアレース勝敗一覧
 # ==========================================
 with tab2:
-    st.subheader("🤖 土日・完全放置ロボット リアルオッズ検証成績")
-    if not os.path.exists("sniper_log.csv"):
-        st.info("まだ自動検証ログ（sniper_log.csv）が作成されていません。土日の開催時間帯にGitHub Actionsが自動記録を始めると、ここにリアルタイム成績が表示されます。")
-    else:
-        df_log = pd.read_csv("sniper_log.csv")
-        if df_log.empty:
-            st.info("ロボットは正常に稼働していますが、まだ合格基準を満たしたスナイプ記録がありません。")
-        else:
-            settled = df_log[df_log["status"] == "SETTLED"].copy()
-            pending = df_log[df_log["status"] == "PENDING"].copy()
+    h_col1, h_col2 = st.columns([3, 1])
+    with h_col1:
+        st.subheader("🤖 確定精査・勝敗一覧")
+    with h_col2:
+        if st.button("🔄 最新化", use_container_width=True, key="reload_log"):
+            st.rerun()
 
-            c1, c2, c3, c4 = st.columns(4)
+    if not os.path.exists("sniper_log.csv"):
+        st.info("まだ自動検証ログ（sniper_log.csv）が作成されていません。土日の開催時間帯に自動記録が始まると、ここに勝敗一覧が表示されます。")
+    else:
+        df_log = pd.read_csv("sniper_log.csv", dtype={"race_id": str, "combos": str, "odds_list": str})
+        if df_log.empty:
+            st.info("ロボットは正常に稼働していますが、まだ期待値基準を満たしたスナイプ記録がありません。")
+        else:
+            # 数値列を安全に変換
+            df_log["total_stake_num"] = pd.to_numeric(df_log["total_stake"], errors="coerce").fillna(0).astype(int)
+            df_log["payout_num"] = pd.to_numeric(df_log["payout"], errors="coerce").fillna(0).astype(int)
+            df_log["profit_num"] = pd.to_numeric(df_log["profit"], errors="coerce").fillna(0).astype(int)
+            df_log["hit_num"] = pd.to_numeric(df_log["hit"], errors="coerce").fillna(-1).astype(int)
+            df_log["syn_ev_num"] = pd.to_numeric(df_log["syn_ev"], errors="coerce").fillna(0.0)
+
+            # 勝敗ラベルを付与
+            def judge_label(row):
+                if row["status"] == "SETTLED":
+                    return "🏆 勝ち" if row["hit_num"] == 1 else "❌ 負け"
+                return "⏳ 未確定"
+
+            df_log["結果"] = df_log.apply(judge_label, axis=1)
+            df_log["レース"] = df_log["place_name"].astype(str) + df_log["race_num"].astype(str) + "R"
+
+            # 開催日フィルタ（全期間 or 特定の開催日）
+            dates = sorted(df_log["date"].dropna().astype(str).unique().tolist(), reverse=True)
+            sel_log_date = st.selectbox("📅 表示する期間", ["全期間"] + dates, index=0)
+
+            df_view = df_log if sel_log_date == "全期間" else df_log[df_log["date"].astype(str) == sel_log_date].copy()
+
+            settled = df_view[df_view["status"] == "SETTLED"].copy()
+            pending = df_view[df_view["status"] == "PENDING"].copy()
+
+            # サマリー表示（○勝○敗・回収率・収支）
             if not settled.empty:
-                tot_bet = int(settled["total_stake"].sum())
-                tot_pay = int(settled["payout"].sum())
+                wins = int((settled["hit_num"] == 1).sum())
+                losses = int((settled["hit_num"] == 0).sum())
+                tot_bet = int(settled["total_stake_num"].sum())
+                tot_pay = int(settled["payout_num"].sum())
                 tot_prof = tot_pay - tot_bet
                 roi = (tot_pay / tot_bet * 100) if tot_bet > 0 else 0.0
-                hit_rate = (settled["hit"].astype(float).mean() * 100)
-                c1.metric("確定レース数", f"{len(settled)}件")
-                c2.metric("的中率", f"{hit_rate:.1f}%")
-                c3.metric("回収率 (ROI)", f"{roi:.1f}%")
-                c4.metric("累計収支", f"{tot_prof:+,}円")
 
-                st.markdown("##### 🎫 券種別リアルオッズ成績")
+                c1, c2, c3, c4 = st.columns(4)
+                c1.metric("勝敗（確定）", f"{wins}勝 {losses}敗")
+                c2.metric("的中率", f"{(wins / len(settled) * 100):.1f}%")
+                c3.metric("回収率 (ROI)", f"{roi:.1f}%")
+                c4.metric("収支", f"{tot_prof:+,}円")
+            else:
+                st.info(f"⏳ 結果待ち（未確定）のレースが {len(pending)}件 あります。発走12分後以降に自動で確定精査されます。")
+
+            # 期待値クリアレース 勝敗一覧
+            st.markdown("##### 📋 期待値クリアレース 勝敗一覧")
+            status_filter = st.radio(
+                "絞り込み",
+                ["すべて", "🏆 勝ち", "❌ 負け", "⏳ 未確定"],
+                horizontal=True,
+                label_visibility="collapsed",
+            )
+            df_list = df_view.iloc[::-1].copy()
+            if status_filter != "すべて":
+                df_list = df_list[df_list["結果"] == status_filter]
+
+            if df_list.empty:
+                st.caption("該当するレースはありません。")
+            else:
+                disp_list = pd.DataFrame({
+                    "結果": df_list["結果"],
+                    "日付": df_list["date"].astype(str),
+                    "発走": df_list["post_time"].fillna("--:--").astype(str),
+                    "レース": df_list["レース"],
+                    "券種": df_list["bet_type"].astype(str),
+                    "買い目": df_list["combos"].astype(str),
+                    "EV": df_list["syn_ev_num"].map(lambda x: f"{x:.2f}"),
+                    "投資": df_list["total_stake_num"].map(lambda x: f"{x:,}円"),
+                    "払戻": df_list.apply(lambda r: f"{r['payout_num']:,}円" if r["status"] == "SETTLED" else "—", axis=1),
+                    "損益": df_list.apply(lambda r: f"{r['profit_num']:+,}円" if r["status"] == "SETTLED" else "—", axis=1),
+                })
+                st.dataframe(disp_list, use_container_width=True, hide_index=True)
+
+            # 確定済みがある場合のみ、券種別成績と収支グラフを表示
+            if not settled.empty:
+                st.divider()
+                st.markdown("##### 🎫 券種別 確定成績")
                 summary_rows = []
                 for bt, g in settled.groupby("bet_type"):
-                    tb = int(g["total_stake"].sum())
-                    tp = int(g["payout"].sum())
+                    w = int((g["hit_num"] == 1).sum())
+                    l = int((g["hit_num"] == 0).sum())
+                    tb = int(g["total_stake_num"].sum())
+                    tp = int(g["payout_num"].sum())
                     summary_rows.append({
                         "券種": bt,
-                        "確定数": len(g),
-                        "的中率": f"{g['hit'].astype(float).mean()*100:.1f}%",
+                        "勝敗": f"{w}勝{l}敗",
+                        "的中率": f"{(w / len(g) * 100):.1f}%",
                         "投資額": f"{tb:,}円",
                         "払戻額": f"{tp:,}円",
-                        "回収率": f"{(tp/tb*100 if tb>0 else 0):.1f}%",
-                        "純利益": f"{tp-tb:+,}円",
+                        "回収率": f"{(tp / tb * 100 if tb > 0 else 0):.1f}%",
+                        "純利益": f"{tp - tb:+,}円",
                     })
                 st.dataframe(pd.DataFrame(summary_rows), use_container_width=True, hide_index=True)
 
                 st.markdown("##### 📈 累計損益推移（円）")
                 settled_sorted = settled.sort_values(["date", "post_time", "race_id"]).reset_index(drop=True)
-                settled_sorted["累計収支"] = settled_sorted["profit"].astype(int).cumsum()
+                settled_sorted["累計収支"] = settled_sorted["profit_num"].cumsum()
                 st.line_chart(settled_sorted["累計収支"])
-            else:
-                st.info(f"⏳ 結果待ち（PENDING）の記録が {len(pending)}件 あります。レース確定後に自動で採点されます。")
-
-            if not pending.empty:
-                st.markdown(f"##### ⏳ 結果待ち（未採点: {len(pending)}件）")
-                st.dataframe(
-                    pending[["date", "post_time", "place_name", "race_num", "bet_type", "combos", "odds_list", "syn_ev", "total_stake"]],
-                    use_container_width=True,
-                    hide_index=True,
-                )
-
-            st.markdown("##### 📋 全検証ログ履歴（最新順）")
-            show_cols = ["date", "place_name", "race_num", "bet_type", "combos", "odds_list", "syn_ev", "total_stake", "payout", "profit", "status"]
-            st.dataframe(df_log.iloc[::-1][show_cols], use_container_width=True, hide_index=True)
