@@ -23,9 +23,9 @@ PLACE_MAP = {
 }
 
 DEFAULT_SNIPER_RULES = {
-    "ワイド": {"min_ev": 1.05, "max_ev": 1.65, "min_prob_sum": 0.25, "min_odds": 2.0, "max_odds": 15.0, "max_points": 2},
-    "単勝":   {"min_ev": 1.00, "max_ev": 1.70, "min_prob_sum": 0.10, "min_odds": 2.0, "max_odds": 20.0, "max_points": 2},
-    "馬連":   {"min_ev": 1.00, "max_ev": 1.75, "min_prob_sum": 0.15, "min_odds": 3.0, "max_odds": 35.0, "max_points": 2},
+    "ワイド": {"min_ev": 0.85, "max_ev": 1.25, "min_prob_sum": 0.15, "min_odds": 2.0, "max_odds": 6.0,  "max_points": 2},
+    "単勝":   {"min_ev": 0.90, "max_ev": 1.25, "min_prob_sum": 0.25, "min_odds": 2.0, "max_odds": 25.0, "max_points": 1},
+    "馬連":   {"min_ev": 0.85, "max_ev": 1.25, "min_prob_sum": 0.05, "min_odds": 3.0, "max_odds": 50.0, "max_points": 1},
 }
 
 _SESSION = cffi_requests.Session(impersonate="chrome")
