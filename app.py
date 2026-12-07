@@ -9,7 +9,6 @@ import pandas as pd
 import streamlit as st
 
 from sniper_engine import (
-    DEFAULT_SNIPER_RULES,
     JRASniperAI,
     now_jst,
     fetch_kaisai_races,
@@ -17,6 +16,13 @@ from sniper_engine import (
     fetch_realtime_odds,
     fetch_race_payoffs,
 )
+
+# 11ヶ月・2,763レース検証で確定した最適初期設定
+OPTIMAL_RULES = {
+    "ワイド": {"min_ev": 0.85, "max_ev": 1.25, "min_prob_sum": 0.15, "min_odds": 2.0, "max_odds": 6.0,  "max_points": 2},
+    "単勝":   {"min_ev": 0.90, "max_ev": 1.25, "min_prob_sum": 0.25, "min_odds": 2.0, "max_odds": 25.0, "max_points": 1},
+    "馬連":   {"min_ev": 0.85, "max_ev": 1.25, "min_prob_sum": 0.05, "min_odds": 3.0, "max_odds": 50.0, "max_points": 1},
+}
 
 st.set_page_config(
     page_title="JRA AIスナイパー v4",
@@ -125,27 +131,30 @@ with tab3:
     col_w, col_s, col_u = st.columns(3)
     with col_w:
         st.markdown("**ワイド（主力）**")
-        w_ev = st.number_input("ワイド EV下限", 0.80, 2.00, DEFAULT_SNIPER_RULES["ワイド"]["min_ev"], 0.05)
-        w_pr = st.number_input("ワイド 的中率下限", 0.10, 0.80, DEFAULT_SNIPER_RULES["ワイド"]["min_prob_sum"], 0.05)
-        w_mo = st.number_input("ワイド 最大オッズ", 5.0, 50.0, DEFAULT_SNIPER_RULES["ワイド"]["max_odds"], 1.0)
-        w_pt = st.radio("ワイド 最大点数", [1, 2, 3], index=1, horizontal=True)
+        w_ev = st.number_input("ワイド EV下限", 0.70, 2.00, float(OPTIMAL_RULES["ワイド"]["min_ev"]), 0.05)
+        w_ev_max = st.number_input("ワイド EV上限", 1.00, 3.00, float(OPTIMAL_RULES["ワイド"]["max_ev"]), 0.05)
+        w_pr = st.number_input("ワイド 的中率下限", 0.05, 0.80, float(OPTIMAL_RULES["ワイド"]["min_prob_sum"]), 0.05)
+        w_mo = st.number_input("ワイド 最大オッズ", 3.0, 50.0, float(OPTIMAL_RULES["ワイド"]["max_odds"]), 1.0)
+        w_pt = st.radio("ワイド 最大点数", [1, 2, 3], index=int(OPTIMAL_RULES["ワイド"]["max_points"]) - 1, horizontal=True)
     with col_s:
-        st.markdown("**単勝（厳選）**")
-        s_ev = st.number_input("単勝 EV下限", 0.80, 2.00, DEFAULT_SNIPER_RULES["単勝"]["min_ev"], 0.05)
-        s_pr = st.number_input("単勝 的中率下限", 0.05, 0.60, DEFAULT_SNIPER_RULES["単勝"]["min_prob_sum"], 0.05)
-        s_mo = st.number_input("単勝 最大オッズ", 5.0, 50.0, DEFAULT_SNIPER_RULES["単勝"]["max_odds"], 1.0)
-        s_pt = st.radio("単勝 最大点数", [1, 2, 3], index=1, horizontal=True)
+        st.markdown("**単勝（安定軸）**")
+        s_ev = st.number_input("単勝 EV下限", 0.70, 2.00, float(OPTIMAL_RULES["単勝"]["min_ev"]), 0.05)
+        s_ev_max = st.number_input("単勝 EV上限", 1.00, 3.00, float(OPTIMAL_RULES["単勝"]["max_ev"]), 0.05)
+        s_pr = st.number_input("単勝 的中率下限", 0.05, 0.60, float(OPTIMAL_RULES["単勝"]["min_prob_sum"]), 0.05)
+        s_mo = st.number_input("単勝 最大オッズ", 5.0, 50.0, float(OPTIMAL_RULES["単勝"]["max_odds"]), 1.0)
+        s_pt = st.radio("単勝 最大点数", [1, 2, 3], index=int(OPTIMAL_RULES["単勝"]["max_points"]) - 1, horizontal=True)
     with col_u:
-        st.markdown("**馬連（中穴）**")
-        u_ev = st.number_input("馬連 EV下限", 0.80, 2.00, DEFAULT_SNIPER_RULES["馬連"]["min_ev"], 0.05)
-        u_pr = st.number_input("馬連 的中率下限", 0.05, 0.50, DEFAULT_SNIPER_RULES["馬連"]["min_prob_sum"], 0.05)
-        u_mo = st.number_input("馬連 最大オッズ", 10.0, 100.0, DEFAULT_SNIPER_RULES["馬連"]["max_odds"], 5.0)
-        u_pt = st.radio("馬連 最大点数", [1, 2, 3], index=1, horizontal=True)
+        st.markdown("**馬連（一撃枠）**")
+        u_ev = st.number_input("馬連 EV下限", 0.70, 2.00, float(OPTIMAL_RULES["馬連"]["min_ev"]), 0.05)
+        u_ev_max = st.number_input("馬連 EV上限", 1.00, 3.00, float(OPTIMAL_RULES["馬連"]["max_ev"]), 0.05)
+        u_pr = st.number_input("馬連 的中率下限", 0.05, 0.50, float(OPTIMAL_RULES["馬連"]["min_prob_sum"]), 0.05)
+        u_mo = st.number_input("馬連 最大オッズ", 10.0, 100.0, float(OPTIMAL_RULES["馬連"]["max_odds"]), 5.0)
+        u_pt = st.radio("馬連 最大点数", [1, 2, 3], index=int(OPTIMAL_RULES["馬連"]["max_points"]) - 1, horizontal=True)
 
     active_rules = {
-        "ワイド": {"min_ev": w_ev, "min_prob_sum": w_pr, "min_odds": 2.0, "max_odds": w_mo, "max_points": w_pt},
-        "単勝":   {"min_ev": s_ev, "min_prob_sum": s_pr, "min_odds": 2.0, "max_odds": s_mo, "max_points": s_pt},
-        "馬連":   {"min_ev": u_ev, "min_prob_sum": u_pr, "min_odds": 3.0, "max_odds": u_mo, "max_points": u_pt},
+        "ワイド": {"min_ev": w_ev, "max_ev": w_ev_max, "min_prob_sum": w_pr, "min_odds": 2.0, "max_odds": w_mo, "max_points": w_pt},
+        "単勝":   {"min_ev": s_ev, "max_ev": s_ev_max, "min_prob_sum": s_pr, "min_odds": 2.0, "max_odds": s_mo, "max_points": s_pt},
+        "馬連":   {"min_ev": u_ev, "max_ev": u_ev_max, "min_prob_sum": u_pr, "min_odds": 3.0, "max_odds": u_mo, "max_points": u_pt},
     }
 
 # ==========================================
