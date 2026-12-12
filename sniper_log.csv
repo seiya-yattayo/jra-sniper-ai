@@ -1,3 +1,4 @@
 ﻿recorded_at,date,race_id,place_name,race_num,race_name,surface,distance,race_class,post_time,bet_type,odds_source,combos,odds_list,stakes,total_stake,prob_sum,syn_odds,syn_ev,bets_json,status,hit,payout,profit,settled_at
 2026-12-12 10:04:37,2026-12-12,202609050302,阪神,2,2歳未勝利,芝,1400,未勝利,10:15,馬連,REAL,7-8,23.9,10000,10000,0.0514,23.9,1.228,"[{""combo"": ""7-8"", ""prob"": 0.0514, ""odds"": 23.9, ""ev"": 1.228, ""stake"": 10000}]",PENDING,,0,0,
 2026-12-12 10:04:37,2026-12-12,202606050302,中山,2,2歳未勝利,ダート,1800,未勝利,10:25,ワイド,REAL,13-15,5.2,10000,10000,0.1755,5.2,0.913,"[{""combo"": ""13-15"", ""prob"": 0.1755, ""odds"": 5.2, ""ev"": 0.913, ""stake"": 10000}]",PENDING,,0,0,
+2026-12-12 10:19:47,2026-12-12,202607040302,中京,2,3歳以上1勝クラス,ダート,1200,1勝クラス,10:35,馬連,REAL,6-7,15.9,10000,10000,0.059,15.9,0.938,"[{""combo"": ""6-7"", ""prob"": 0.059, ""odds"": 15.9, ""ev"": 0.938, ""stake"": 10000}]",PENDING,,0,0,
