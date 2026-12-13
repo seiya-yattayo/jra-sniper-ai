@@ -52,9 +52,20 @@ def load_ai():
     return JRASniperAI(model_dir=".")
 
 
-@st.cache_data(ttl=300)
-def get_races_cached(d_str):
+@st.cache_data(ttl=1800)
+def _fetch_races_cached(d_str):
     return fetch_kaisai_races(d_str)
+
+
+def get_races_safe(d_str):
+    """レース一覧を取得。空結果のキャッシュ汚染を防ぎ、取得済み一覧があれば維持する"""
+    cache_key = f"races_cache_{d_str}"
+    races = _fetch_races_cached(d_str)
+    if races:
+        st.session_state[cache_key] = races
+        return races
+    _fetch_races_cached.clear()
+    return st.session_state.get(cache_key, [])
 
 
 @st.cache_data(ttl=300)
@@ -159,16 +170,26 @@ with tab1:
     sel_date = st.date_input("開催日", value=today_dt, key="tab1_date")
     date_yyyymmdd = sel_date.strftime("%Y%m%d")
 
-    races = get_races_cached(date_yyyymmdd)
+    races = get_races_safe(date_yyyymmdd)
     if not races:
-        st.info(f"📅 {sel_date.strftime('%Y/%m/%d')} のJRA開催レースは見つかりませんでした（土日を選んでください）。")
+        st.info(f"📅 {sel_date.strftime('%Y/%m/%d')} のJRA開催レースは取得できませんでした（土日開催日か確認してください）。")
+        if st.button("🔄 レース一覧を再取得", use_container_width=True, key="retry_races_btn"):
+            _fetch_races_cached.clear()
+            st.rerun()
     else:
         st.success(f"🏇 {sel_date.strftime('%Y/%m/%d')} のJRA開催: 全{len(races)}レースを取得済み")
+
+        refreshed_at = st.session_state.pop("odds_refreshed_at", None)
+        if refreshed_at:
+            st.caption(f"✅ {refreshed_at} にオッズキャッシュを最新化しました。下のスキャンまたはAI診断を押すと最新オッズで計算されます。")
 
         c1, c2 = st.columns(2)
         run_scan_all = c1.button("🔍 発走前レースを一括スキャン", use_container_width=True, type="primary")
         if c2.button("🔄 オッズを最新化", use_container_width=True):
-            st.cache_data.clear()
+            # レース一覧のキャッシュは残し、オッズと払戻キャッシュだけクリアする
+            get_race_base_cached.clear()
+            get_payoffs_cached.clear()
+            st.session_state["odds_refreshed_at"] = now_jst().strftime("%H:%M:%S")
             st.rerun()
 
         if run_scan_all:
@@ -295,9 +316,9 @@ with tab2:
     if run_audit:
         t0 = time.time()
         audit_yyyymmdd = audit_date.strftime("%Y%m%d")
-        audit_races = get_races_cached(audit_yyyymmdd)
+        audit_races = get_races_safe(audit_yyyymmdd)
         if not audit_races:
-            st.warning(f"📅 {audit_date.strftime('%Y/%m/%d')} のJRA開催レースは見つかりませんでした（土日を選んでください）。")
+            st.warning(f"📅 {audit_date.strftime('%Y/%m/%d')} のJRA開催レースは取得できませんでした（少し待ってから再度お試しください）。")
         else:
             prog = st.progress(0, text="全レースのデータを並列取得中...")
             fetched = fetch_races_parallel(audit_races, progress_bar=prog, label_prefix="データ取得中")
