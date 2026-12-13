@@ -29,17 +29,30 @@ LOG_COLUMNS = [
     "syn_ev", "bets_json", "status", "hit", "payout", "profit", "settled_at",
 ]
 
+TEXT_COLUMNS = [
+    "engine_version", "recorded_at", "date", "race_id", "place_name",
+    "race_name", "surface", "race_class", "post_time", "bet_type",
+    "odds_source", "combos", "odds_list", "stakes", "bets_json",
+    "status", "settled_at",
+]
+INT_COLUMNS = ["total_stake", "payout", "profit"]
+
 
 def load_log() -> pd.DataFrame:
     if os.path.exists(LOG_FILE):
         df = pd.read_csv(
             LOG_FILE,
-            dtype={"race_id": str, "combos": str, "odds_list": str, "stakes": str, "engine_version": str},
+            dtype={col: str for col in TEXT_COLUMNS},
         )
         for col in LOG_COLUMNS:
             if col not in df.columns:
                 df[col] = "v4.1" if col == "engine_version" else ""
-        df["engine_version"] = df["engine_version"].fillna("").replace("", "v4.1")
+        for col in TEXT_COLUMNS:
+            df[col] = df[col].fillna("").astype(object)
+        df["engine_version"] = df["engine_version"].replace("", "v4.1")
+        for col in INT_COLUMNS:
+            df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0).astype(int)
+        df["hit"] = df["hit"].astype(object)
         return df[LOG_COLUMNS]
     return pd.DataFrame(columns=LOG_COLUMNS)
 
@@ -98,8 +111,8 @@ def settle_pending_rows(df_log: pd.DataFrame, current_dt: datetime) -> int:
         profit = total_payout - cost
         df_log.at[idx, "status"] = "SETTLED"
         df_log.at[idx, "hit"] = 1 if total_payout > 0 else 0
-        df_log.at[idx, "payout"] = total_payout
-        df_log.at[idx, "profit"] = profit
+        df_log.at[idx, "payout"] = int(total_payout)
+        df_log.at[idx, "profit"] = int(profit)
         df_log.at[idx, "settled_at"] = current_dt.strftime("%Y-%m-%d %H:%M:%S")
         settled_count += 1
         print(f"🧾 自動採点完了: {row['place_name']}{row['race_num']}R [{btype}] 払戻 {total_payout:,}円 (損益 {profit:+,}円)")
@@ -219,7 +232,8 @@ def run_robot():
             time.sleep(random.uniform(0.6, 1.2))
 
     if new_records:
-        df_log = pd.concat([df_log, pd.DataFrame(new_records)], ignore_index=True)
+        df_new = pd.DataFrame(new_records)
+        df_log = df_new if df_log.empty else pd.concat([df_log, df_new], ignore_index=True)
 
     if new_records or settled_cnt > 0 or not os.path.exists(LOG_FILE):
         save_log(df_log)
