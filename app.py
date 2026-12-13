@@ -1,14 +1,13 @@
 import os
-import json
 import time
-import random
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-import numpy as np
 import pandas as pd
 import streamlit as st
 
 from sniper_engine import (
+    ENGINE_VERSION,
+    DEFAULT_SNIPER_RULES,
     JRASniperAI,
     now_jst,
     fetch_kaisai_races,
@@ -17,15 +16,8 @@ from sniper_engine import (
     fetch_race_payoffs,
 )
 
-# 11ヶ月・2,763レース検証で確定した最適初期設定
-OPTIMAL_RULES = {
-    "ワイド": {"min_ev": 0.85, "max_ev": 1.25, "min_prob_sum": 0.15, "min_odds": 2.0, "max_odds": 6.0,  "max_points": 2},
-    "単勝":   {"min_ev": 0.90, "max_ev": 1.25, "min_prob_sum": 0.25, "min_odds": 2.0, "max_odds": 25.0, "max_points": 1},
-    "馬連":   {"min_ev": 0.85, "max_ev": 1.25, "min_prob_sum": 0.05, "min_odds": 3.0, "max_odds": 50.0, "max_points": 1},
-}
-
 st.set_page_config(
-    page_title="JRA AIスナイパー v4",
+    page_title=f"JRA AIスナイパー {ENGINE_VERSION}",
     page_icon="🎯",
     layout="centered",
     initial_sidebar_state="collapsed",
@@ -44,7 +36,6 @@ st.markdown("""
 }
 .signal-title { font-size: 1.05rem; font-weight: 700; color: #4ade80; margin-bottom: 6px; }
 .signal-meta  { font-size: 0.88rem; color: #cbd5e1; margin-bottom: 8px; }
-/* スマホでラジオボタンを押しやすいチップ型にする */
 div[role="radiogroup"] { gap: 0.35rem; flex-wrap: wrap; }
 div[role="radiogroup"] label {
     background-color: #f1f5f9;
@@ -115,9 +106,9 @@ def fetch_races_parallel(race_list, progress_bar=None, label_prefix="取得中")
 
 
 ai = load_ai()
-st.title("🎯 JRA AIスナイパー v4")
+st.title(f"🎯 JRA AIスナイパー {ENGINE_VERSION}")
 updated_date = ai.cfg.get("data_updated_until", ai.cfg.get("trained_until", "-"))
-st.caption(f"6年分×血統×LGB/CB合議ハイブリッドAI｜最新データ日: {updated_date}")
+st.caption(f"AI素・勝率100%＋標準Harville（4年検証版）｜最新データ日: {updated_date}")
 
 tab1, tab2, tab3 = st.tabs(["⚡ リアルタイム予想", "📊 確定精査・勝敗一覧", "⚙️ スナイパー設定"])
 
@@ -126,35 +117,38 @@ tab1, tab2, tab3 = st.tabs(["⚡ リアルタイム予想", "📊 確定精査�
 # ==========================================
 with tab3:
     st.subheader("スナイパー合格基準（1レース予算・期待値）")
-    budget = st.number_input("1レース投資予算（円）", min_value=1000, max_value=100000, value=1000, step=1000)
+    budget = st.number_input("1レース投資予算（円）", min_value=100, max_value=100000, value=1000, step=100)
 
-    col_w, col_s, col_u = st.columns(3)
+    col_w, col_u, col_s = st.columns(3)
     with col_w:
         st.markdown("**ワイド（主力）**")
-        w_ev = st.number_input("ワイド EV下限", 0.70, 2.00, float(OPTIMAL_RULES["ワイド"]["min_ev"]), 0.05)
-        w_ev_max = st.number_input("ワイド EV上限", 1.00, 3.00, float(OPTIMAL_RULES["ワイド"]["max_ev"]), 0.05)
-        w_pr = st.number_input("ワイド 的中率下限", 0.05, 0.80, float(OPTIMAL_RULES["ワイド"]["min_prob_sum"]), 0.05)
-        w_mo = st.number_input("ワイド 最大オッズ", 3.0, 50.0, float(OPTIMAL_RULES["ワイド"]["max_odds"]), 1.0)
-        w_pt = st.radio("ワイド 最大点数", [1, 2, 3], index=int(OPTIMAL_RULES["ワイド"]["max_points"]) - 1, horizontal=True)
-    with col_s:
-        st.markdown("**単勝（安定軸）**")
-        s_ev = st.number_input("単勝 EV下限", 0.70, 2.00, float(OPTIMAL_RULES["単勝"]["min_ev"]), 0.05)
-        s_ev_max = st.number_input("単勝 EV上限", 1.00, 3.00, float(OPTIMAL_RULES["単勝"]["max_ev"]), 0.05)
-        s_pr = st.number_input("単勝 的中率下限", 0.05, 0.60, float(OPTIMAL_RULES["単勝"]["min_prob_sum"]), 0.05)
-        s_mo = st.number_input("単勝 最大オッズ", 5.0, 50.0, float(OPTIMAL_RULES["単勝"]["max_odds"]), 1.0)
-        s_pt = st.radio("単勝 最大点数", [1, 2, 3], index=int(OPTIMAL_RULES["単勝"]["max_points"]) - 1, horizontal=True)
+        w_en = st.checkbox("ワイドを有効", value=bool(DEFAULT_SNIPER_RULES["ワイド"]["enabled"]))
+        w_ev = st.number_input("ワイド EV下限", 0.70, 2.50, float(DEFAULT_SNIPER_RULES["ワイド"]["min_ev"]), 0.05)
+        w_ev_max = st.number_input("ワイド EV上限", 1.00, 5.00, float(DEFAULT_SNIPER_RULES["ワイド"]["max_ev"]), 0.05)
+        w_pr = st.number_input("ワイド 的中率下限", 0.00, 0.80, float(DEFAULT_SNIPER_RULES["ワイド"]["min_prob_sum"]), 0.05)
+        w_mo = st.number_input("ワイド 最大オッズ", 3.0, 50.0, float(DEFAULT_SNIPER_RULES["ワイド"]["max_odds"]), 1.0)
+        w_pt = st.radio("ワイド 最大点数", [1, 2, 3], index=int(DEFAULT_SNIPER_RULES["ワイド"]["max_points"]) - 1, horizontal=True)
     with col_u:
-        st.markdown("**馬連（一撃枠）**")
-        u_ev = st.number_input("馬連 EV下限", 0.70, 2.00, float(OPTIMAL_RULES["馬連"]["min_ev"]), 0.05)
-        u_ev_max = st.number_input("馬連 EV上限", 1.00, 3.00, float(OPTIMAL_RULES["馬連"]["max_ev"]), 0.05)
-        u_pr = st.number_input("馬連 的中率下限", 0.05, 0.50, float(OPTIMAL_RULES["馬連"]["min_prob_sum"]), 0.05)
-        u_mo = st.number_input("馬連 最大オッズ", 10.0, 100.0, float(OPTIMAL_RULES["馬連"]["max_odds"]), 5.0)
-        u_pt = st.radio("馬連 最大点数", [1, 2, 3], index=int(OPTIMAL_RULES["馬連"]["max_points"]) - 1, horizontal=True)
+        st.markdown("**馬連（主力）**")
+        u_en = st.checkbox("馬連を有効", value=bool(DEFAULT_SNIPER_RULES["馬連"]["enabled"]))
+        u_ev = st.number_input("馬連 EV下限", 0.70, 2.50, float(DEFAULT_SNIPER_RULES["馬連"]["min_ev"]), 0.05)
+        u_ev_max = st.number_input("馬連 EV上限", 1.00, 5.00, float(DEFAULT_SNIPER_RULES["馬連"]["max_ev"]), 0.05)
+        u_pr = st.number_input("馬連 的中率下限", 0.00, 0.50, float(DEFAULT_SNIPER_RULES["馬連"]["min_prob_sum"]), 0.05)
+        u_mo = st.number_input("馬連 最大オッズ", 5.0, 100.0, float(DEFAULT_SNIPER_RULES["馬連"]["max_odds"]), 5.0)
+        u_pt = st.radio("馬連 最大点数", [1, 2, 3], index=int(DEFAULT_SNIPER_RULES["馬連"]["max_points"]) - 1, horizontal=True)
+    with col_s:
+        st.markdown("**単勝（参考・初期OFF）**")
+        s_en = st.checkbox("単勝を有効", value=bool(DEFAULT_SNIPER_RULES["単勝"]["enabled"]))
+        s_ev = st.number_input("単勝 EV下限", 0.70, 2.50, float(DEFAULT_SNIPER_RULES["単勝"]["min_ev"]), 0.05)
+        s_ev_max = st.number_input("単勝 EV上限", 1.00, 5.00, float(DEFAULT_SNIPER_RULES["単勝"]["max_ev"]), 0.05)
+        s_pr = st.number_input("単勝 的中率下限", 0.00, 0.60, float(DEFAULT_SNIPER_RULES["単勝"]["min_prob_sum"]), 0.05)
+        s_mo = st.number_input("単勝 最大オッズ", 5.0, 50.0, float(DEFAULT_SNIPER_RULES["単勝"]["max_odds"]), 1.0)
+        s_pt = st.radio("単勝 最大点数", [1, 2, 3], index=int(DEFAULT_SNIPER_RULES["単勝"]["max_points"]) - 1, horizontal=True)
 
     active_rules = {
-        "ワイド": {"min_ev": w_ev, "max_ev": w_ev_max, "min_prob_sum": w_pr, "min_odds": 2.0, "max_odds": w_mo, "max_points": w_pt},
-        "単勝":   {"min_ev": s_ev, "max_ev": s_ev_max, "min_prob_sum": s_pr, "min_odds": 2.0, "max_odds": s_mo, "max_points": s_pt},
-        "馬連":   {"min_ev": u_ev, "max_ev": u_ev_max, "min_prob_sum": u_pr, "min_odds": 3.0, "max_odds": u_mo, "max_points": u_pt},
+        "ワイド": {"enabled": w_en, "min_ev": w_ev, "max_ev": w_ev_max, "min_prob_sum": w_pr, "min_odds": 2.0, "max_odds": w_mo, "max_points": w_pt},
+        "馬連":   {"enabled": u_en, "min_ev": u_ev, "max_ev": u_ev_max, "min_prob_sum": u_pr, "min_odds": 3.0, "max_odds": u_mo, "max_points": u_pt},
+        "単勝":   {"enabled": s_en, "min_ev": s_ev, "max_ev": s_ev_max, "min_prob_sum": s_pr, "min_odds": 2.0, "max_odds": s_mo, "max_points": s_pt},
     }
 
 # ==========================================
@@ -269,8 +263,8 @@ with tab1:
                 else:
                     st.info("👀 スナイパー合格基準を満たす買い目はありません（見送り推奨）。")
 
-                st.markdown("##### 🐎 全出走馬 AI評価一覧（AI3着内確率順）")
-                disp = df_p.sort_values("p_top3", ascending=False).copy()
+                st.markdown("##### 🐎 全出走馬 AI評価一覧（AI勝率順）")
+                disp = df_p.sort_values("p_win", ascending=False).copy()
                 disp["単勝オッズ"] = disp["win_odds"].map(lambda x: f"{x:.1f}倍")
                 disp["AI勝率"] = (disp["p_win"] * 100).map(lambda x: f"{x:.1f}%")
                 disp["市場勝率"] = (disp["mkt_win_prob"] * 100).map(lambda x: f"{x:.1f}%")
@@ -305,11 +299,9 @@ with tab2:
         if not audit_races:
             st.warning(f"📅 {audit_date.strftime('%Y/%m/%d')} のJRA開催レースは見つかりませんでした（土日を選んでください）。")
         else:
-            # ステップ1：全レースの出馬表・オッズを並列取得
             prog = st.progress(0, text="全レースのデータを並列取得中...")
             fetched = fetch_races_parallel(audit_races, progress_bar=prog, label_prefix="データ取得中")
 
-            # ステップ2：AI判定で「期待値あり」のレースだけを抽出
             prog.progress(0.85, text="AI期待値判定を実行中...")
             matched = []
             for r in audit_races:
@@ -322,7 +314,6 @@ with tab2:
                 if sigs:
                     matched.append((r["race_id"], meta, sigs))
 
-            # ステップ3：期待値ありのレースだけ確定払戻金を並列取得
             payoff_map = {}
             if matched:
                 prog.progress(0.92, text=f"期待値あり {len(matched)}レースの確定結果を取得中...")
@@ -439,42 +430,62 @@ with tab2:
         if not os.path.exists("sniper_log.csv"):
             st.info("まだ自動検証ログ（sniper_log.csv）が作成されていません。")
         else:
-            df_log = pd.read_csv("sniper_log.csv", dtype={"race_id": str, "combos": str, "odds_list": str})
+            df_log = pd.read_csv(
+                "sniper_log.csv",
+                dtype={"race_id": str, "combos": str, "odds_list": str, "engine_version": str},
+            )
             if df_log.empty:
-                st.info("まだ自動ロボットによる記録がありません（来週末の土日9:00〜自動記録されます）。")
+                st.info("まだ自動ロボットによる記録がありません（土日9:00〜自動記録されます）。")
             else:
-                df_log["total_stake_num"] = pd.to_numeric(df_log["total_stake"], errors="coerce").fillna(0).astype(int)
-                df_log["payout_num"] = pd.to_numeric(df_log["payout"], errors="coerce").fillna(0).astype(int)
-                df_log["profit_num"] = pd.to_numeric(df_log["profit"], errors="coerce").fillna(0).astype(int)
-                df_log["hit_num"] = pd.to_numeric(df_log["hit"], errors="coerce").fillna(-1).astype(int)
-                df_log["syn_ev_num"] = pd.to_numeric(df_log["syn_ev"], errors="coerce").fillna(0.0)
-                df_log["結果"] = df_log.apply(
-                    lambda r: ("🏆 勝ち" if r["hit_num"] == 1 else "❌ 負け") if r["status"] == "SETTLED" else "⏳ 未確定",
-                    axis=1,
+                if "engine_version" not in df_log.columns:
+                    df_log["engine_version"] = "v4.1"
+                df_log["engine_version"] = df_log["engine_version"].fillna("").replace("", "v4.1")
+
+                ver_filter = st.radio(
+                    "表示バージョン",
+                    [f"{ENGINE_VERSION}のみ（新ロジック）", "すべて（旧v4.1含む）"],
+                    horizontal=True,
+                    key="log_ver_filter",
                 )
-                df_log["レース"] = df_log["place_name"].astype(str) + df_log["race_num"].astype(str) + "R"
+                if ver_filter.startswith(ENGINE_VERSION):
+                    df_log = df_log[df_log["engine_version"] == ENGINE_VERSION].copy()
 
-                settled = df_log[df_log["status"] == "SETTLED"]
-                if not settled.empty:
-                    wins = int((settled["hit_num"] == 1).sum())
-                    losses = int((settled["hit_num"] == 0).sum())
-                    tb = int(settled["total_stake_num"].sum())
-                    tp = int(settled["payout_num"].sum())
-                    c1, c2, c3, c4 = st.columns(4)
-                    c1.metric("累計勝敗", f"{wins}勝 {losses}敗")
-                    c2.metric("的中率", f"{(wins / len(settled) * 100):.1f}%")
-                    c3.metric("回収率", f"{(tp / tb * 100 if tb > 0 else 0):.1f}%")
-                    c4.metric("累計収支", f"{tp - tb:+,}円")
+                if df_log.empty:
+                    st.info(f"まだ {ENGINE_VERSION} の自動記録はありません（次回の発走前スキャンから記録されます）。")
+                else:
+                    df_log["total_stake_num"] = pd.to_numeric(df_log["total_stake"], errors="coerce").fillna(0).astype(int)
+                    df_log["payout_num"] = pd.to_numeric(df_log["payout"], errors="coerce").fillna(0).astype(int)
+                    df_log["profit_num"] = pd.to_numeric(df_log["profit"], errors="coerce").fillna(0).astype(int)
+                    df_log["hit_num"] = pd.to_numeric(df_log["hit"], errors="coerce").fillna(-1).astype(int)
+                    df_log["syn_ev_num"] = pd.to_numeric(df_log["syn_ev"], errors="coerce").fillna(0.0)
+                    df_log["結果"] = df_log.apply(
+                        lambda r: ("🏆 勝ち" if r["hit_num"] == 1 else "❌ 負け") if r["status"] == "SETTLED" else "⏳ 未確定",
+                        axis=1,
+                    )
+                    df_log["レース"] = df_log["place_name"].astype(str) + df_log["race_num"].astype(str) + "R"
 
-                disp_log = pd.DataFrame({
-                    "結果": df_log["結果"],
-                    "日付": df_log["date"].astype(str),
-                    "レース": df_log["レース"],
-                    "券種": df_log["bet_type"].astype(str),
-                    "買い目": df_log["combos"].astype(str),
-                    "EV": df_log["syn_ev_num"].map(lambda x: f"{x:.2f}"),
-                    "投資": df_log["total_stake_num"].map(lambda x: f"{x:,}円"),
-                    "払戻": df_log.apply(lambda r: f"{r['payout_num']:,}円" if r["status"] == "SETTLED" else "—", axis=1),
-                    "損益": df_log.apply(lambda r: f"{r['profit_num']:+,}円" if r["status"] == "SETTLED" else "—", axis=1),
-                })
-                st.dataframe(disp_log.iloc[::-1], use_container_width=True, hide_index=True)
+                    settled = df_log[df_log["status"] == "SETTLED"]
+                    if not settled.empty:
+                        wins = int((settled["hit_num"] == 1).sum())
+                        losses = int((settled["hit_num"] == 0).sum())
+                        tb = int(settled["total_stake_num"].sum())
+                        tp = int(settled["payout_num"].sum())
+                        c1, c2, c3, c4 = st.columns(4)
+                        c1.metric("累計勝敗", f"{wins}勝 {losses}敗")
+                        c2.metric("的中率", f"{(wins / len(settled) * 100):.1f}%")
+                        c3.metric("回収率", f"{(tp / tb * 100 if tb > 0 else 0):.1f}%")
+                        c4.metric("累計収支", f"{tp - tb:+,}円")
+
+                    disp_log = pd.DataFrame({
+                        "Ver": df_log["engine_version"].astype(str),
+                        "結果": df_log["結果"],
+                        "日付": df_log["date"].astype(str),
+                        "レース": df_log["レース"],
+                        "券種": df_log["bet_type"].astype(str),
+                        "買い目": df_log["combos"].astype(str),
+                        "EV": df_log["syn_ev_num"].map(lambda x: f"{x:.2f}"),
+                        "投資": df_log["total_stake_num"].map(lambda x: f"{x:,}円"),
+                        "払戻": df_log.apply(lambda r: f"{r['payout_num']:,}円" if r["status"] == "SETTLED" else "—", axis=1),
+                        "損益": df_log.apply(lambda r: f"{r['profit_num']:+,}円" if r["status"] == "SETTLED" else "—", axis=1),
+                    })
+                    st.dataframe(disp_log.iloc[::-1], use_container_width=True, hide_index=True)
