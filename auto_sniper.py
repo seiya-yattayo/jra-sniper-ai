@@ -9,6 +9,7 @@ import pandas as pd
 
 from sniper_engine import (
     JST,
+    ENGINE_VERSION,
     DEFAULT_SNIPER_RULES,
     JRASniperAI,
     now_jst,
@@ -19,7 +20,9 @@ from sniper_engine import (
 )
 
 LOG_FILE = "sniper_log.csv"
+DEFAULT_BUDGET = 1000
 LOG_COLUMNS = [
+    "engine_version",
     "recorded_at", "date", "race_id", "place_name", "race_num", "race_name",
     "surface", "distance", "race_class", "post_time", "bet_type", "odds_source",
     "combos", "odds_list", "stakes", "total_stake", "prob_sum", "syn_odds",
@@ -29,10 +32,14 @@ LOG_COLUMNS = [
 
 def load_log() -> pd.DataFrame:
     if os.path.exists(LOG_FILE):
-        df = pd.read_csv(LOG_FILE, dtype={"race_id": str, "combos": str, "odds_list": str, "stakes": str})
+        df = pd.read_csv(
+            LOG_FILE,
+            dtype={"race_id": str, "combos": str, "odds_list": str, "stakes": str, "engine_version": str},
+        )
         for col in LOG_COLUMNS:
             if col not in df.columns:
-                df[col] = ""
+                df[col] = "v4.1" if col == "engine_version" else ""
+        df["engine_version"] = df["engine_version"].fillna("").replace("", "v4.1")
         return df[LOG_COLUMNS]
     return pd.DataFrame(columns=LOG_COLUMNS)
 
@@ -104,7 +111,7 @@ def run_robot():
     current_dt = now_jst()
     today_str = current_dt.strftime("%Y%m%d")
     force_mode = "--force" in sys.argv
-    print(f"🤖 JRA自動検証ロボット起動: {current_dt.strftime('%Y-%m-%d %H:%M:%S')} JST (force={force_mode})")
+    print(f"🤖 JRA自動検証ロボット起動 ({ENGINE_VERSION}): {current_dt.strftime('%Y-%m-%d %H:%M:%S')} JST (force={force_mode})")
 
     df_log = load_log()
 
@@ -121,8 +128,16 @@ def run_robot():
 
     print(f"🏇 本日のJRA開催: 全{len(races)}レース検出")
 
+    active_btypes = [bt for bt, r in DEFAULT_SNIPER_RULES.items() if r.get("enabled", True)]
+    existing_keys = set(
+        zip(
+            df_log["race_id"].astype(str),
+            df_log["bet_type"].astype(str),
+            df_log["engine_version"].astype(str),
+        )
+    )
+
     # 締切前スナイプ対象（発走2分前〜25分前）のレースを抽出
-    existing_keys = set(zip(df_log["race_id"].astype(str), df_log["bet_type"].astype(str)))
     target_races = []
     for r in races:
         pdt = parse_post_dt(r["date"], r["post_time"])
@@ -132,14 +147,14 @@ def run_robot():
         if (2.0 <= mins_left <= 25.0) or (force_mode and mins_left >= 2.0):
             target_races.append((r, mins_left))
 
-    print(f"🎯 今回スキャン対象（締切前レース）: {len(target_races)}レース")
+    print(f"🎯 今回スキャン対象（締切前レース）: {len(target_races)}レース / 対象券種: {active_btypes}")
 
     new_records = []
-    if target_races:
+    if target_races and active_btypes:
         ai = JRASniperAI(model_dir=".")
         for r, mins_left in target_races:
             rid = r["race_id"]
-            if all((rid, bt) in existing_keys for bt in DEFAULT_SNIPER_RULES):
+            if all((rid, bt, ENGINE_VERSION) in existing_keys for bt in active_btypes):
                 continue
 
             meta, horses = fetch_shutuba(rid, race_date=r["date"])
@@ -155,14 +170,14 @@ def run_robot():
                 continue
 
             df_pred = ai.predict_race(meta, horses, win_odds)
-            signals = ai.evaluate_sniper(df_pred, umaren_odds, wide_odds, rules=DEFAULT_SNIPER_RULES, budget=10000)
+            signals = ai.evaluate_sniper(df_pred, umaren_odds, wide_odds, rules=DEFAULT_SNIPER_RULES, budget=DEFAULT_BUDGET)
 
             if not signals:
                 print(f"👀 {meta['place_name']}{meta['race_num']}R (発走{mins_left:.0f}分前): 合格条件なし（見送り）")
             else:
                 for sig in signals:
                     bt = sig["bet_type"]
-                    if (rid, bt) in existing_keys:
+                    if (rid, bt, ENGINE_VERSION) in existing_keys:
                         continue
                     if sig["odds_source"] != "REAL":
                         print(f"⚠️ {meta['place_name']}{meta['race_num']}R [{bt}]: リアルオッズ未取得のため記録見送り")
@@ -171,6 +186,7 @@ def run_robot():
                     odds_str = " / ".join(f"{b['odds']:.1f}" for b in sig["bets"])
                     stakes_str = " / ".join(f"{b['stake']}" for b in sig["bets"])
                     new_records.append({
+                        "engine_version": ENGINE_VERSION,
                         "recorded_at": current_dt.strftime("%Y-%m-%d %H:%M:%S"),
                         "date": meta["date"],
                         "race_id": rid,
@@ -197,8 +213,8 @@ def run_robot():
                         "profit": 0,
                         "settled_at": "",
                     })
-                    existing_keys.add((rid, bt))
-                    print(f"🔥 スナイプ記録: {meta['place_name']}{meta['race_num']}R [{bt}] {combos_str} (EV={sig['syn_ev']:.2f}, 合成={sig['syn_odds']:.2f}倍)")
+                    existing_keys.add((rid, bt, ENGINE_VERSION))
+                    print(f"🔥 スナイプ記録({ENGINE_VERSION}): {meta['place_name']}{meta['race_num']}R [{bt}] {combos_str} (EV={sig['syn_ev']:.2f}, 合成={sig['syn_odds']:.2f}倍)")
 
             time.sleep(random.uniform(0.6, 1.2))
 
