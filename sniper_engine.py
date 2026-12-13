@@ -16,16 +16,18 @@ from bs4 import BeautifulSoup
 from curl_cffi import requests as cffi_requests
 
 JST = timezone(timedelta(hours=9))
+ENGINE_VERSION = "v4.2"
 
 PLACE_MAP = {
     "01": "札幌", "02": "函館", "03": "福島", "04": "新潟", "05": "東京",
     "06": "中山", "07": "中京", "08": "京都", "09": "阪神", "10": "小倉",
 }
 
+# 4年間（10,919R）検証で確定したv4.2基準（AI素＋勝率100%＋標準Harville）
 DEFAULT_SNIPER_RULES = {
-    "ワイド": {"min_ev": 0.85, "max_ev": 1.25, "min_prob_sum": 0.15, "min_odds": 2.0, "max_odds": 6.0,  "max_points": 2},
-    "単勝":   {"min_ev": 0.90, "max_ev": 1.25, "min_prob_sum": 0.25, "min_odds": 2.0, "max_odds": 25.0, "max_points": 1},
-    "馬連":   {"min_ev": 0.85, "max_ev": 1.25, "min_prob_sum": 0.05, "min_odds": 3.0, "max_odds": 50.0, "max_points": 1},
+    "ワイド": {"enabled": True,  "min_ev": 1.05, "max_ev": 2.50, "min_prob_sum": 0.0, "min_odds": 2.0, "max_odds": 20.0, "max_points": 1},
+    "馬連":   {"enabled": True,  "min_ev": 1.05, "max_ev": 2.50, "min_prob_sum": 0.0, "min_odds": 3.0, "max_odds": 30.0, "max_points": 1},
+    "単勝":   {"enabled": False, "min_ev": 1.05, "max_ev": 2.50, "min_prob_sum": 0.0, "min_odds": 2.0, "max_odds": 25.0, "max_points": 1},
 }
 
 _SESSION = cffi_requests.Session(impersonate="chrome")
@@ -33,8 +35,6 @@ _HEADERS = {
     "Accept-Language": "ja,en-US;q=0.9,en;q=0.8",
     "Referer": "https://race.netkeiba.com/",
 }
-# v4.1: 単勝APIと同時に取得できた複勝オッズをレースIDごとに一時保持（既存呼び出しと完全互換）
-_PLACE_ODDS_CACHE = {}
 
 
 def now_jst() -> datetime:
@@ -96,11 +96,7 @@ def dist_to_band(d) -> int:
 
 
 def calc_harville(probs, gamma2: float = 1.0, gamma3: float = 1.0):
-    """
-    Harville式（v4.1: 2着・3着のべき乗割引補正 gamma2, gamma3 に対応）
-    gamma2=1.0, gamma3=1.0 のときは標準Harville式と完全一致。
-    gamma2<1.0, gamma3<1.0 にすると、人気馬の3着内過大評価と中穴の過小評価を補正する。
-    """
+    """標準Harville式（gamma2=1.0, gamma3=1.0）"""
     p = np.clip(np.asarray(probs, dtype=np.float64), 1e-6, 0.99)
     p = p / p.sum()
     n = len(p)
@@ -132,7 +128,8 @@ def calc_harville(probs, gamma2: float = 1.0, gamma3: float = 1.0):
     return umaren_mat, wide_mat, top3_prob
 
 
-def allocate_equal_payout(odds_list, budget=10000):
+def allocate_equal_payout(odds_list, budget=1000):
+    budget = max(100 * len(odds_list), (int(budget) // 100) * 100)
     inv = np.array([1.0 / o for o in odds_list], dtype=np.float64)
     units = np.maximum(1, np.round((budget / 100) * (inv / inv.sum())).astype(int))
     diff = int(budget // 100) - int(units.sum())
@@ -385,34 +382,20 @@ def _to_float_odds(val) -> float:
 
 
 def fetch_realtime_odds(race_id: str) -> tuple:
-    """netkeiba公式APIから単勝(1)・複勝(2)・馬連(4)・ワイド(5)のリアルタイムオッズを取得"""
-    win_map, place_map, umaren_map, wide_map = {}, {}, {}, {}
+    """netkeiba公式APIから単勝(1)・馬連(4)・ワイド(5)のリアルタイムオッズを取得"""
+    win_map, umaren_map, wide_map = {}, {}, {}
 
     j1 = safe_get(
         f"https://race.netkeiba.com/api/api_get_jra_odds.html?race_id={race_id}&type=1&action=init&compress=0",
         is_json=True,
     )
-    unpacked1 = _unpack_odds_data(j1)
-    o1 = unpacked1.get("1", {})
+    o1 = _unpack_odds_data(j1).get("1", {})
     if isinstance(o1, dict):
         for k, v in o1.items():
             if str(k).isdigit() and isinstance(v, list) and len(v) >= 1:
                 ov = _to_float_odds(v[0])
                 if ov > 0:
                     win_map[int(k)] = ov
-
-    # v4.1: 同じAPIレスポンスに含まれる複勝オッズ("2")も同時取得してキャッシュ
-    o2 = unpacked1.get("2", {})
-    if isinstance(o2, dict):
-        for k, v in o2.items():
-            if str(k).isdigit() and isinstance(v, list) and len(v) >= 1:
-                ov_min = _to_float_odds(v[0])
-                ov_max = _to_float_odds(v[1]) if len(v) >= 2 else 0.0
-                if ov_min > 0:
-                    eff = (0.65 * ov_min + 0.35 * ov_max) if ov_max >= ov_min else ov_min
-                    place_map[int(k)] = eff
-    if place_map:
-        _PLACE_ODDS_CACHE[str(race_id)] = place_map
 
     time.sleep(random.uniform(0.25, 0.5))
 
@@ -583,8 +566,7 @@ class JRASniperAI:
         odds_arr = np.array([win_odds_map[h["horse_num"]] for h in valid_horses], dtype=np.float64)
         raw_q = 0.80 / odds_arr
         mkt_win_prob = raw_q / raw_q.sum()
-        # 学習時の特徴量スケールを維持するため、ここは標準Harville式を使用
-        _, _, mkt_top3_prob = calc_harville(mkt_win_prob)
+        _, _, mkt_top3_prob = calc_harville(mkt_win_prob, gamma2=1.0, gamma3=1.0)
         mkt_ranks = pd.Series(odds_arr).rank(method="min").to_numpy()
         race_mkt_entropy = float(-np.sum(mkt_win_prob * np.log(np.clip(mkt_win_prob, 1e-6, 1.0))) / np.log(max(n, 2)))
 
@@ -811,35 +793,11 @@ class JRASniperAI:
         cw = np.clip(cw_raw / cw_raw.sum(), 1e-5, 0.99)
         ct = np.clip(ct_raw / ct_raw.sum() * 3.0, 1e-5, 0.99)
 
+        # v4.2: 後付け補正を撤去し、AI素の合議予測をそのまま使用
         p_win = self.w_lgb_win * lw + (1.0 - self.w_lgb_win) * cw
         p_win = p_win / p_win.sum()
         p_top3 = self.w_lgb_top3 * lt + (1.0 - self.w_lgb_top3) * ct
         p_top3 = np.clip(p_top3 / p_top3.sum() * 3.0, 1e-5, 0.99)
-
-        # --- v4.1 精度強化ブロック ---
-        # 1) キャリア0〜1戦のデータ不足馬は市場確率寄りへ安全に補正（誤爆防止）
-        past_runs = df_x["horse_past_runs"].to_numpy(dtype=np.float64)
-        low_data_mask = past_runs < 2.0
-        if np.any(low_data_mask):
-            p_win = np.where(low_data_mask, 0.55 * p_win + 0.45 * mkt_win_prob, p_win)
-            p_top3 = np.where(low_data_mask, 0.55 * p_top3 + 0.45 * mkt_top3_prob, p_top3)
-
-        # 2) 市場確率との極端な乖離（AIの過大・過小評価）を穏やかに抑制
-        p_win = np.clip(p_win, mkt_win_prob * 0.45, mkt_win_prob * 2.20)
-        p_win = p_win / p_win.sum()
-        p_top3 = np.clip(p_top3, mkt_top3_prob * 0.50, np.minimum(0.98, mkt_top3_prob * 2.00))
-        p_top3 = np.clip(p_top3 / p_top3.sum() * 3.0, 1e-5, 0.98)
-
-        # 3) 複勝リアルオッズによるスマートマネー補正（8頭以上かつ全頭取得できた場合）
-        place_map = _PLACE_ODDS_CACHE.get(str(race_meta.get("race_id", "")), {})
-        if n >= 8 and all(int(h["horse_num"]) in place_map for h in valid_horses):
-            pl_odds = np.array([place_map[int(h["horse_num"])] for h in valid_horses], dtype=np.float64)
-            inv_pl = 1.0 / np.clip(pl_odds, 1.05, 300.0)
-            mkt_place_top3 = np.clip(inv_pl / inv_pl.sum() * 3.0, 1e-4, 0.98)
-            # 単勝人気に比べ複勝が買われている「3着内特化馬」のシグナルを15%ブレンド
-            p_top3 = 0.85 * p_top3 + 0.15 * mkt_place_top3
-            p_top3 = np.clip(p_top3 / p_top3.sum() * 3.0, 1e-5, 0.98)
-
         p_t3n = p_top3 / p_top3.sum()
 
         out = df_x[["horse_num", "horse_name", "jockey_name", "win_odds", "mkt_win_prob"]].copy()
@@ -855,7 +813,7 @@ class JRASniperAI:
         umaren_odds_map: dict,
         wide_odds_map: dict,
         rules: dict = None,
-        budget: int = 10000,
+        budget: int = 1000,
     ) -> list:
         if df_pred.empty or len(df_pred) < 5:
             return []
@@ -864,14 +822,12 @@ class JRASniperAI:
         hnums = df_pred["horse_num"].astype(int).to_numpy()
         win_odds = df_pred["win_odds"].to_numpy(dtype=np.float64)
         p_w = df_pred["p_win"].to_numpy(dtype=np.float64)
-        p_t3n = df_pred["p_t3n"].to_numpy(dtype=np.float64)
         q_m = df_pred["mkt_win_prob"].to_numpy(dtype=np.float64)
         n = len(hnums)
 
-        # v4.1: 補正Harville式（gamma2=0.85, gamma3=0.78）で人気馬の過大評価・中穴の過小評価を是正
-        ai_u, _, _ = calc_harville(0.65 * p_w + 0.35 * p_t3n, gamma2=0.85, gamma3=0.78)
-        _, ai_w, _ = calc_harville(0.30 * p_w + 0.70 * p_t3n, gamma2=0.85, gamma3=0.78)
-        mk_u, mk_w, _ = calc_harville(q_m, gamma2=0.85, gamma3=0.78)
+        # v4.2: 勝率100%＋標準Harville式（gamma2=1.0, gamma3=1.0）
+        ai_u, ai_w, _ = calc_harville(p_w, gamma2=1.0, gamma3=1.0)
+        mk_u, mk_w, _ = calc_harville(q_m, gamma2=1.0, gamma3=1.0)
 
         cands_by_type = {"単勝": [], "ワイド": [], "馬連": []}
         for i in range(n):
@@ -894,9 +850,12 @@ class JRASniperAI:
 
         signals = []
         for btype, rule in rules.items():
-            # v4.1: 異常オッズやパドック不調などの罠を弾くEV上限フィルター
-            default_max_ev = DEFAULT_SNIPER_RULES.get(btype, {}).get("max_ev", 1.75)
+            if not rule.get("enabled", True):
+                continue
+
+            default_max_ev = DEFAULT_SNIPER_RULES.get(btype, {}).get("max_ev", 2.50)
             max_ev = float(rule.get("max_ev", default_max_ev))
+            min_prob_sum = float(rule.get("min_prob_sum", 0.0))
 
             valid = []
             for combo, prob, odds, src in cands_by_type.get(btype, []):
@@ -909,7 +868,7 @@ class JRASniperAI:
             valid.sort(key=lambda x: x[3], reverse=True)
             picked = valid[: int(rule["max_points"])]
             prob_sum = sum(x[1] for x in picked)
-            if prob_sum < rule["min_prob_sum"]:
+            if prob_sum < min_prob_sum:
                 continue
 
             odds_list = [x[2] for x in picked]
