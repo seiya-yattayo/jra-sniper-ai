@@ -3,6 +3,7 @@ import sys
 import json
 import time
 import random
+import urllib.request
 from datetime import datetime
 
 import pandas as pd
@@ -37,6 +38,66 @@ TEXT_COLUMNS = [
     "status", "settled_at",
 ]
 INT_COLUMNS = ["total_stake", "payout", "profit"]
+
+
+def send_discord(content: str = "", embeds: list = None):
+    webhook_url = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+    if not webhook_url:
+        print("ℹ️ DISCORD_WEBHOOK_URL 未設定のため通知をスキップしました。")
+        return False
+
+    payload = {}
+    if content:
+        payload["content"] = content
+    if embeds:
+        payload["embeds"] = embeds
+
+    req = urllib.request.Request(
+        webhook_url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "User-Agent": f"JRA-Sniper-Bot/{ENGINE_VERSION}",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            if 200 <= resp.status < 300:
+                print("📣 Discord通知を送信しました。")
+                return True
+            print(f"⚠️ Discord通知エラー: HTTP {resp.status}")
+            return False
+    except Exception as e:
+        print(f"⚠️ Discord通知送信に失敗: {e}")
+        return False
+
+
+def notify_sniper_signal(meta: dict, sig: dict, mins_left: float):
+    lines = []
+    for b in sig["bets"]:
+        lines.append(
+            f"・**{b['combo']}** オッズ **{b['odds']:.1f}倍**（理論 {b['theory_odds']:.1f}倍）"
+            f"／ 理論EV **{b['theory_ev']:.2f}** ／ 実EV **{b['ev']:.2f}** ／ 目安 {b['stake']:,}円"
+        )
+    embed = {
+        "title": f"🎯 {meta['place_name']}{meta['race_num']}R {meta['race_name']} 【{sig['bet_type']}】",
+        "description": "\n".join(lines),
+        "color": 0x22C55E,
+        "fields": [
+            {"name": "発走", "value": f"{meta['post_time']}（約{mins_left:.0f}分前）", "inline": True},
+            {"name": "条件", "value": f"{meta['surface']}{meta['distance']}m / {meta['race_class']}", "inline": True},
+            {"name": "AI純エッジ", "value": f"{sig['ai_edge']:.2f}倍", "inline": True},
+            {"name": "理論EV", "value": f"{sig['syn_theory_ev']:.2f}", "inline": True},
+            {"name": "実EV", "value": f"{sig['syn_ev']:.2f}", "inline": True},
+            {"name": "AI確率", "value": f"{sig['prob_sum']*100:.1f}%", "inline": True},
+        ],
+        "footer": {"text": f"JRA AIスナイパー {ENGINE_VERSION}｜自動直前アラート"},
+    }
+    send_discord(
+        content=f"🔥 **スナイプ対象検出！** {meta['place_name']}{meta['race_num']}R（{meta['post_time']}発走）",
+        embeds=[embed],
+    )
 
 
 def load_log() -> pd.DataFrame:
@@ -124,6 +185,14 @@ def settle_pending_rows(df_log: pd.DataFrame, current_dt: datetime) -> int:
 
 def run_robot():
     current_dt = now_jst()
+    if "--test-notify" in sys.argv:
+        ok = send_discord(
+            content=f"✅ **JRA AIスナイパー {ENGINE_VERSION} 通知テスト成功**（{current_dt.strftime('%Y-%m-%d %H:%M:%S')} JST）\n対象レースが発走2〜20分前に検出されると、このチャンネルに自動で届きます。"
+        )
+        if not ok:
+            sys.exit(1)
+        return
+
     today_str = current_dt.strftime("%Y%m%d")
     force_mode = "--force" in sys.argv
     print(f"🤖 JRA自動検証ロボット起動 ({ENGINE_VERSION}): {current_dt.strftime('%Y-%m-%d %H:%M:%S')} JST (force={force_mode})")
@@ -231,6 +300,7 @@ def run_robot():
                         "settled_at": "",
                     })
                     existing_keys.add((rid, bt, ENGINE_VERSION))
+                    notify_sniper_signal(meta, sig, mins_left)
                     print(
                         f"🔥 スナイプ記録({ENGINE_VERSION}): {meta['place_name']}{meta['race_num']}R [{bt}] {combos_str} "
                         f"(理論EV={sig['syn_theory_ev']:.2f}, 実EV={sig['syn_ev']:.2f}, 純エッジ={sig['ai_edge']:.2f}倍, オッズ={sig['syn_odds']:.1f}倍)"
