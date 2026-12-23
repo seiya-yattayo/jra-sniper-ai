@@ -119,7 +119,7 @@ def fetch_races_parallel(race_list, progress_bar=None, label_prefix="取得中")
 ai = load_ai()
 st.title(f"🎯 JRA AIスナイパー {ENGINE_VERSION}")
 updated_date = ai.cfg.get("data_updated_until", ai.cfg.get("trained_until", "-"))
-st.caption(f"AI素・勝率100%＋標準Harville（4年検証版）｜最新データ日: {updated_date}")
+st.caption(f"AI純エッジ(理論EV)＆リアルEV二重厳選｜最新データ日: {updated_date}")
 
 tab1, tab2, tab3 = st.tabs(["⚡ リアルタイム予想", "📊 確定精査・勝敗一覧", "⚙️ スナイパー設定"])
 
@@ -134,7 +134,8 @@ with tab3:
     with col_w:
         st.markdown("**ワイド（主力）**")
         w_en = st.checkbox("ワイドを有効", value=bool(DEFAULT_SNIPER_RULES["ワイド"]["enabled"]))
-        w_ev = st.number_input("ワイド EV下限", 0.70, 2.50, float(DEFAULT_SNIPER_RULES["ワイド"]["min_ev"]), 0.05)
+        w_tev = st.number_input("ワイド 理論EV下限", 0.70, 2.00, float(DEFAULT_SNIPER_RULES["ワイド"]["min_theory_ev"]), 0.05)
+        w_ev = st.number_input("ワイド 実EV下限", 0.70, 2.50, float(DEFAULT_SNIPER_RULES["ワイド"]["min_ev"]), 0.05)
         w_ev_max = st.number_input("ワイド EV上限", 1.00, 5.00, float(DEFAULT_SNIPER_RULES["ワイド"]["max_ev"]), 0.05)
         w_pr = st.number_input("ワイド 的中率下限", 0.00, 0.80, float(DEFAULT_SNIPER_RULES["ワイド"]["min_prob_sum"]), 0.05)
         w_mo = st.number_input("ワイド 最大オッズ", 3.0, 50.0, float(DEFAULT_SNIPER_RULES["ワイド"]["max_odds"]), 1.0)
@@ -142,7 +143,8 @@ with tab3:
     with col_u:
         st.markdown("**馬連（主力）**")
         u_en = st.checkbox("馬連を有効", value=bool(DEFAULT_SNIPER_RULES["馬連"]["enabled"]))
-        u_ev = st.number_input("馬連 EV下限", 0.70, 2.50, float(DEFAULT_SNIPER_RULES["馬連"]["min_ev"]), 0.05)
+        u_tev = st.number_input("馬連 理論EV下限", 0.70, 2.00, float(DEFAULT_SNIPER_RULES["馬連"]["min_theory_ev"]), 0.05)
+        u_ev = st.number_input("馬連 実EV下限", 0.70, 2.50, float(DEFAULT_SNIPER_RULES["馬連"]["min_ev"]), 0.05)
         u_ev_max = st.number_input("馬連 EV上限", 1.00, 5.00, float(DEFAULT_SNIPER_RULES["馬連"]["max_ev"]), 0.05)
         u_pr = st.number_input("馬連 的中率下限", 0.00, 0.50, float(DEFAULT_SNIPER_RULES["馬連"]["min_prob_sum"]), 0.05)
         u_mo = st.number_input("馬連 最大オッズ", 5.0, 100.0, float(DEFAULT_SNIPER_RULES["馬連"]["max_odds"]), 5.0)
@@ -150,16 +152,17 @@ with tab3:
     with col_s:
         st.markdown("**単勝（参考・初期OFF）**")
         s_en = st.checkbox("単勝を有効", value=bool(DEFAULT_SNIPER_RULES["単勝"]["enabled"]))
-        s_ev = st.number_input("単勝 EV下限", 0.70, 2.50, float(DEFAULT_SNIPER_RULES["単勝"]["min_ev"]), 0.05)
+        s_tev = st.number_input("単勝 理論EV下限", 0.70, 2.00, float(DEFAULT_SNIPER_RULES["単勝"]["min_theory_ev"]), 0.05)
+        s_ev = st.number_input("単勝 実EV下限", 0.70, 2.50, float(DEFAULT_SNIPER_RULES["単勝"]["min_ev"]), 0.05)
         s_ev_max = st.number_input("単勝 EV上限", 1.00, 5.00, float(DEFAULT_SNIPER_RULES["単勝"]["max_ev"]), 0.05)
         s_pr = st.number_input("単勝 的中率下限", 0.00, 0.60, float(DEFAULT_SNIPER_RULES["単勝"]["min_prob_sum"]), 0.05)
         s_mo = st.number_input("単勝 最大オッズ", 5.0, 50.0, float(DEFAULT_SNIPER_RULES["単勝"]["max_odds"]), 1.0)
         s_pt = st.radio("単勝 最大点数", [1, 2, 3], index=int(DEFAULT_SNIPER_RULES["単勝"]["max_points"]) - 1, horizontal=True)
 
     active_rules = {
-        "ワイド": {"enabled": w_en, "min_ev": w_ev, "max_ev": w_ev_max, "min_prob_sum": w_pr, "min_odds": 2.0, "max_odds": w_mo, "max_points": w_pt},
-        "馬連":   {"enabled": u_en, "min_ev": u_ev, "max_ev": u_ev_max, "min_prob_sum": u_pr, "min_odds": 3.0, "max_odds": u_mo, "max_points": u_pt},
-        "単勝":   {"enabled": s_en, "min_ev": s_ev, "max_ev": s_ev_max, "min_prob_sum": s_pr, "min_odds": 2.0, "max_odds": s_mo, "max_points": s_pt},
+        "ワイド": {"enabled": w_en, "min_theory_ev": w_tev, "min_ev": w_ev, "max_ev": w_ev_max, "min_prob_sum": w_pr, "min_odds": 2.0, "max_odds": w_mo, "max_points": w_pt},
+        "馬連":   {"enabled": u_en, "min_theory_ev": u_tev, "min_ev": u_ev, "max_ev": u_ev_max, "min_prob_sum": u_pr, "min_odds": 3.0, "max_odds": u_mo, "max_points": u_pt},
+        "単勝":   {"enabled": s_en, "min_theory_ev": s_tev, "min_ev": s_ev, "max_ev": s_ev_max, "min_prob_sum": s_pr, "min_odds": 2.0, "max_odds": s_mo, "max_points": s_pt},
     }
 
 # ==========================================
@@ -186,7 +189,6 @@ with tab1:
         c1, c2 = st.columns(2)
         run_scan_all = c1.button("🔍 発走前レースを一括スキャン", use_container_width=True, type="primary")
         if c2.button("🔄 オッズを最新化", use_container_width=True):
-            # レース一覧のキャッシュは残し、オッズと払戻キャッシュだけクリアする
             get_race_base_cached.clear()
             get_payoffs_cached.clear()
             st.session_state["odds_refreshed_at"] = now_jst().strftime("%H:%M:%S")
@@ -214,13 +216,13 @@ with tab1:
                         found_any = True
                         for sig in sigs:
                             bets_html = "<br>".join(
-                                f"・<b>{b['combo']}</b> オッズ {b['odds']:.1f}倍 ／ AI確率 {b['prob']*100:.1f}% ／ EV <b>{b['ev']:.2f}</b> → <b>{b['stake']:,}円</b>"
+                                f"・<b>{b['combo']}</b> オッズ {b['odds']:.1f}倍 ／ AI確率 {b['prob']*100:.1f}% ／ 理論EV <b>{b['theory_ev']:.2f}</b> ／ 実EV <b>{b['ev']:.2f}</b> → <b>{b['stake']:,}円</b>"
                                 for b in sig["bets"]
                             )
                             st.markdown(f"""
                             <div class="signal-card">
                                 <div class="signal-title">🔥 {meta['place_name']}{meta['race_num']}R {meta['race_name']} 【{sig['bet_type']}】</div>
-                                <div class="signal-meta">{meta['post_time']}発走｜{meta['surface']}{meta['distance']}m ({meta['ground_state']})｜合算AI確率 {sig['prob_sum']*100:.1f}%｜合成オッズ {sig['syn_odds']:.2f}倍｜合成EV {sig['syn_ev']:.2f} ({sig['odds_source']})</div>
+                                <div class="signal-meta">{meta['post_time']}発走｜{meta['surface']}{meta['distance']}m ({meta['ground_state']})｜AI純エッジ {sig['ai_edge']:.2f}倍｜理論EV {sig['syn_theory_ev']:.2f}｜実EV {sig['syn_ev']:.2f} ({sig['odds_source']})</div>
                                 <div>{bets_html}</div>
                             </div>
                             """, unsafe_allow_html=True)
@@ -266,7 +268,10 @@ with tab1:
                 if sigs:
                     payoffs = get_payoffs_cached(r["race_id"])
                     for sig in sigs:
-                        st.success(f"🔥 【{sig['bet_type']} 合格】 合成EV: {sig['syn_ev']:.2f} / 合成オッズ: {sig['syn_odds']:.2f}倍 / 合算AI確率: {sig['prob_sum']*100:.1f}% ({sig['odds_source']})")
+                        st.success(
+                            f"🔥 【{sig['bet_type']} 合格】 理論EV: {sig['syn_theory_ev']:.2f} / 実EV: {sig['syn_ev']:.2f} "
+                            f"/ AI純エッジ: {sig['ai_edge']:.2f}倍 / オッズ: {sig['syn_odds']:.1f}倍 ({sig['odds_source']})"
+                        )
                         if payoffs:
                             total_pay = sum(
                                 int((int(b["stake"]) // 100) * payoffs.get((sig["bet_type"], str(b["combo"])), 0))
@@ -278,8 +283,9 @@ with tab1:
                                 st.success(f"🏆 **確定精査：勝ち（的中）** ｜ 払戻: **{total_pay:,}円** ｜ 損益: **{prof:+,}円**")
                             else:
                                 st.error(f"❌ **確定精査：負け（不的中）** ｜ 払戻: 0円 ｜ 損益: **{prof:+,}円**")
-                        st.dataframe(pd.DataFrame(sig["bets"]).rename(columns={
-                            "combo": "買い目", "prob": "AI確率", "odds": "オッズ", "ev": "期待値", "stake": "配分(円)"
+                        st.dataframe(pd.DataFrame(sig["bets"])[["combo", "prob", "odds", "theory_odds", "theory_ev", "ev", "stake"]].rename(columns={
+                            "combo": "買い目", "prob": "AI確率", "odds": "実オッズ", "theory_odds": "理論オッズ",
+                            "theory_ev": "理論EV", "ev": "実EV", "stake": "配分(円)",
                         }), use_container_width=True, hide_index=True)
                 else:
                     st.info("👀 スナイパー合格基準を満たす買い目はありません（見送り推奨）。")
@@ -376,7 +382,8 @@ with tab2:
                         "レース": f"{meta['place_name']}{meta['race_num']}R",
                         "券種": sig["bet_type"],
                         "買い目": combos_str,
-                        "EV": round(float(sig["syn_ev"]), 2),
+                        "理論EV": round(float(sig["syn_theory_ev"]), 2),
+                        "実EV": round(float(sig["syn_ev"]), 2),
                         "投資": cost,
                         "払戻": total_pay,
                         "損益": profit,
@@ -436,7 +443,8 @@ with tab2:
                     "レース": df_show["レース"],
                     "券種": df_show["券種"],
                     "買い目": df_show["買い目"],
-                    "EV": df_show["EV"].map(lambda x: f"{x:.2f}"),
+                    "理論EV": df_show["理論EV"].map(lambda x: f"{x:.2f}"),
+                    "実EV": df_show["実EV"].map(lambda x: f"{x:.2f}"),
                     "投資": df_show["投資"].map(lambda x: f"{x:,}円"),
                     "払戻": df_show.apply(lambda r: f"{r['払戻']:,}円" if r["status"] == "SETTLED" else "—", axis=1),
                     "損益": df_show.apply(lambda r: f"{r['損益']:+,}円" if r["status"] == "SETTLED" else "—", axis=1),
@@ -461,10 +469,12 @@ with tab2:
                 if "engine_version" not in df_log.columns:
                     df_log["engine_version"] = "v4.1"
                 df_log["engine_version"] = df_log["engine_version"].fillna("").replace("", "v4.1")
+                if "syn_theory_ev" not in df_log.columns:
+                    df_log["syn_theory_ev"] = None
 
                 ver_filter = st.radio(
                     "表示バージョン",
-                    [f"{ENGINE_VERSION}のみ（新ロジック）", "すべて（旧v4.1含む）"],
+                    [f"{ENGINE_VERSION}のみ（新ロジック）", "すべて（旧版含む）"],
                     horizontal=True,
                     key="log_ver_filter",
                 )
@@ -472,13 +482,14 @@ with tab2:
                     df_log = df_log[df_log["engine_version"] == ENGINE_VERSION].copy()
 
                 if df_log.empty:
-                    st.info(f"まだ {ENGINE_VERSION} の自動記録はありません（次回の発走前スキャンから記録されます）。")
+                    st.info(f"まだ {ENGINE_VERSION} の自動記録はありません（次回の開催日から自動記録されます）。")
                 else:
                     df_log["total_stake_num"] = pd.to_numeric(df_log["total_stake"], errors="coerce").fillna(0).astype(int)
                     df_log["payout_num"] = pd.to_numeric(df_log["payout"], errors="coerce").fillna(0).astype(int)
                     df_log["profit_num"] = pd.to_numeric(df_log["profit"], errors="coerce").fillna(0).astype(int)
                     df_log["hit_num"] = pd.to_numeric(df_log["hit"], errors="coerce").fillna(-1).astype(int)
                     df_log["syn_ev_num"] = pd.to_numeric(df_log["syn_ev"], errors="coerce").fillna(0.0)
+                    df_log["syn_tev_num"] = pd.to_numeric(df_log["syn_theory_ev"], errors="coerce")
                     df_log["結果"] = df_log.apply(
                         lambda r: ("🏆 勝ち" if r["hit_num"] == 1 else "❌ 負け") if r["status"] == "SETTLED" else "⏳ 未確定",
                         axis=1,
@@ -504,7 +515,8 @@ with tab2:
                         "レース": df_log["レース"],
                         "券種": df_log["bet_type"].astype(str),
                         "買い目": df_log["combos"].astype(str),
-                        "EV": df_log["syn_ev_num"].map(lambda x: f"{x:.2f}"),
+                        "理論EV": df_log["syn_tev_num"].map(lambda x: f"{x:.2f}" if pd.notna(x) else "—"),
+                        "実EV": df_log["syn_ev_num"].map(lambda x: f"{x:.2f}"),
                         "投資": df_log["total_stake_num"].map(lambda x: f"{x:,}円"),
                         "払戻": df_log.apply(lambda r: f"{r['payout_num']:,}円" if r["status"] == "SETTLED" else "—", axis=1),
                         "損益": df_log.apply(lambda r: f"{r['profit_num']:+,}円" if r["status"] == "SETTLED" else "—", axis=1),
