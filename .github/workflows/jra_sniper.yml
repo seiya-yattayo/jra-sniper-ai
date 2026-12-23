@@ -2,19 +2,29 @@ name: JRA Auto Sniper Robot
 
 on:
   schedule:
-    # 日本時間(JST)の土日 09:00〜17:45 に15分おきに自動巡回
-    - cron: '*/15 0-8 * * 6,0'
-    # 日本時間(JST)の土日 18:15 に最終レースの確定採点を実施
-    - cron: '15 9 * * 6,0'
+    # 毎日 JST 09:00〜17:55 に5分おきで自動巡回（土日祝・年末年始の平日開催も漏れなくカバー）
+    - cron: '*/5 0-8 * * *'
+    # 薄暮開催や最終レース遅延時の確定採点漏れ防止（JST 18:15, 18:45）
+    - cron: '15,45 9 * * *'
   workflow_dispatch:
     inputs:
-      force_scan:
-        description: 'テスト用：発走前の全レースを強制スキャンする(true/false)'
+      test_notify:
+        description: 'Discordテスト通知を送る（動作確認用）'
         required: false
-        default: 'false'
+        default: false
+        type: boolean
+      force_scan:
+        description: 'テスト用：発走前の全レースを強制スキャンする'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
+
+concurrency:
+  group: jra-sniper-robot
+  cancel-in-progress: false
 
 jobs:
   run-sniper:
@@ -35,8 +45,12 @@ jobs:
           pip install -r requirements.txt
 
       - name: Run JRA Auto Sniper & Scorer
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         run: |
-          if [ "${{ github.event.inputs.force_scan }}" = "true" ]; then
+          if [ "${{ inputs.test_notify }}" = "true" ]; then
+            python auto_sniper.py --test-notify
+          elif [ "${{ inputs.force_scan }}" = "true" ]; then
             python auto_sniper.py --force
           else
             python auto_sniper.py
@@ -48,7 +62,11 @@ jobs:
           git config --local user.name "github-actions[bot]"
           if [ -f sniper_log.csv ]; then
             git add sniper_log.csv
-            git diff --staged --quiet || git commit -m "chore: update JRA sniper log ($(TZ='Asia/Tokyo' date '+%Y-%m-%d %H:%M JST'))"
-            git pull --rebase origin main || true
-            git push
+            if ! git diff --staged --quiet; then
+              git commit -m "chore: update JRA sniper log ($(TZ='Asia/Tokyo' date '+%Y-%m-%d %H:%M JST'))"
+              git pull --rebase origin main || true
+              git push
+            else
+              echo "No changes to commit."
+            fi
           fi
