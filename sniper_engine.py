@@ -16,18 +16,18 @@ from bs4 import BeautifulSoup
 from curl_cffi import requests as cffi_requests
 
 JST = timezone(timedelta(hours=9))
-ENGINE_VERSION = "v4.2"
+ENGINE_VERSION = "v4.3"
 
 PLACE_MAP = {
     "01": "札幌", "02": "函館", "03": "福島", "04": "新潟", "05": "東京",
     "06": "中山", "07": "中京", "08": "京都", "09": "阪神", "10": "小倉",
 }
 
-# 4年間（10,919R）検証で確定したv4.2基準（AI素＋勝率100%＋標準Harville）
+# v4.3基準：AI素＋勝率100%＋標準Harville＋「理論EV(AI純エッジ) & 実EV」二重フィルター
 DEFAULT_SNIPER_RULES = {
-    "ワイド": {"enabled": True,  "min_ev": 1.05, "max_ev": 2.50, "min_prob_sum": 0.0, "min_odds": 2.0, "max_odds": 20.0, "max_points": 1},
-    "馬連":   {"enabled": True,  "min_ev": 1.05, "max_ev": 2.50, "min_prob_sum": 0.0, "min_odds": 3.0, "max_odds": 30.0, "max_points": 1},
-    "単勝":   {"enabled": False, "min_ev": 1.05, "max_ev": 2.50, "min_prob_sum": 0.0, "min_odds": 2.0, "max_odds": 25.0, "max_points": 1},
+    "ワイド": {"enabled": True,  "min_theory_ev": 1.05, "min_ev": 1.05, "max_ev": 2.50, "min_prob_sum": 0.0, "min_odds": 2.0, "max_odds": 20.0, "max_points": 1},
+    "馬連":   {"enabled": True,  "min_theory_ev": 1.05, "min_ev": 1.05, "max_ev": 2.50, "min_prob_sum": 0.0, "min_odds": 3.0, "max_odds": 30.0, "max_points": 1},
+    "単勝":   {"enabled": False, "min_theory_ev": 1.05, "min_ev": 1.05, "max_ev": 2.50, "min_prob_sum": 0.0, "min_odds": 2.0, "max_odds": 25.0, "max_points": 1},
 }
 
 _SESSION = cffi_requests.Session(impersonate="chrome")
@@ -793,7 +793,7 @@ class JRASniperAI:
         cw = np.clip(cw_raw / cw_raw.sum(), 1e-5, 0.99)
         ct = np.clip(ct_raw / ct_raw.sum() * 3.0, 1e-5, 0.99)
 
-        # v4.2: 後付け補正を撤去し、AI素の合議予測をそのまま使用
+        # AI素の合議予測
         p_win = self.w_lgb_win * lw + (1.0 - self.w_lgb_win) * cw
         p_win = p_win / p_win.sum()
         p_top3 = self.w_lgb_top3 * lt + (1.0 - self.w_lgb_top3) * ct
@@ -825,47 +825,64 @@ class JRASniperAI:
         q_m = df_pred["mkt_win_prob"].to_numpy(dtype=np.float64)
         n = len(hnums)
 
-        # v4.2: 勝率100%＋標準Harville式（gamma2=1.0, gamma3=1.0）
+        # 勝率100%＋標準Harville式（gamma2=1.0, gamma3=1.0）
         ai_u, ai_w, _ = calc_harville(p_w, gamma2=1.0, gamma3=1.0)
         mk_u, mk_w, _ = calc_harville(q_m, gamma2=1.0, gamma3=1.0)
 
         cands_by_type = {"単勝": [], "ワイド": [], "馬連": []}
         for i in range(n):
-            cands_by_type["単勝"].append((str(hnums[i]), float(p_w[i]), float(win_odds[i]), "REAL"))
+            t_o = float(np.clip(0.80 / max(q_m[i], 1e-6), 1.0, 999.9))
+            t_ev = float(p_w[i] * t_o)
+            edge = float(p_w[i] / max(q_m[i], 1e-6))
+            cands_by_type["単勝"].append((str(hnums[i]), float(p_w[i]), float(win_odds[i]), "REAL", t_o, t_ev, edge))
 
         for i in range(n):
             for j in range(i + 1, n):
                 combo = f"{hnums[i]}-{hnums[j]}"
+
+                w_th = float(np.clip(0.775 / max(mk_w[i, j], 1e-6), 1.1, 300.0))
+                w_tev = float(ai_w[i, j] * w_th)
+                w_edge = float(ai_w[i, j] / max(mk_w[i, j], 1e-6))
                 if combo in wide_odds_map and wide_odds_map[combo] > 0:
                     w_o, w_src = float(wide_odds_map[combo]), "REAL"
                 else:
-                    w_o, w_src = float(np.clip(0.775 / max(mk_w[i, j], 1e-6), 1.1, 300.0)), "THEORY"
-                cands_by_type["ワイド"].append((combo, float(ai_w[i, j]), w_o, w_src))
+                    w_o, w_src = w_th, "THEORY"
+                cands_by_type["ワイド"].append((combo, float(ai_w[i, j]), w_o, w_src, w_th, w_tev, w_edge))
 
+                u_th = float(np.clip(0.775 / max(mk_u[i, j], 1e-6), 1.1, 999.9))
+                u_tev = float(ai_u[i, j] * u_th)
+                u_edge = float(ai_u[i, j] / max(mk_u[i, j], 1e-6))
                 if combo in umaren_odds_map and umaren_odds_map[combo] > 0:
                     u_o, u_src = float(umaren_odds_map[combo]), "REAL"
                 else:
-                    u_o, u_src = float(np.clip(0.775 / max(mk_u[i, j], 1e-6), 1.1, 999.9)), "THEORY"
-                cands_by_type["馬連"].append((combo, float(ai_u[i, j]), u_o, u_src))
+                    u_o, u_src = u_th, "THEORY"
+                cands_by_type["馬連"].append((combo, float(ai_u[i, j]), u_o, u_src, u_th, u_tev, u_edge))
 
         signals = []
         for btype, rule in rules.items():
             if not rule.get("enabled", True):
                 continue
 
-            default_max_ev = DEFAULT_SNIPER_RULES.get(btype, {}).get("max_ev", 2.50)
-            max_ev = float(rule.get("max_ev", default_max_ev))
+            default_rule = DEFAULT_SNIPER_RULES.get(btype, {})
+            max_ev = float(rule.get("max_ev", default_rule.get("max_ev", 2.50)))
+            min_theory_ev = float(rule.get("min_theory_ev", default_rule.get("min_theory_ev", 1.05)))
             min_prob_sum = float(rule.get("min_prob_sum", 0.0))
 
             valid = []
-            for combo, prob, odds, src in cands_by_type.get(btype, []):
+            for combo, prob, odds, src, t_odds, t_ev, edge in cands_by_type.get(btype, []):
                 ev = prob * odds
-                if rule["min_ev"] <= ev <= max_ev and rule["min_odds"] <= odds <= rule["max_odds"]:
-                    valid.append((combo, prob, odds, ev, src))
+                # v4.3: 理論EV(AI純エッジ)と実オッズEVの両方を満たす買い目のみ合格
+                if (
+                    min_theory_ev <= t_ev <= max_ev
+                    and rule["min_ev"] <= ev <= max_ev
+                    and rule["min_odds"] <= odds <= rule["max_odds"]
+                ):
+                    valid.append((combo, prob, odds, ev, src, t_odds, t_ev, edge))
             if not valid:
                 continue
 
-            valid.sort(key=lambda x: x[3], reverse=True)
+            # v4.3: 実オッズ歪みではなく、理論EV(AI純エッジ)が高い順に厳選
+            valid.sort(key=lambda x: (x[6], x[3]), reverse=True)
             picked = valid[: int(rule["max_points"])]
             prob_sum = sum(x[1] for x in picked)
             if prob_sum < min_prob_sum:
@@ -879,7 +896,12 @@ class JRASniperAI:
             stakes = allocate_equal_payout(odds_list, budget=budget)
             total_cost = int(sum(stakes))
             real_ev = sum(s * o * p for s, o, p in zip(stakes, odds_list, [x[1] for x in picked])) / total_cost
+            syn_theory_ev = sum(s * x[5] * x[1] for s, x in zip(stakes, picked)) / total_cost
+            avg_ai_edge = sum(s * x[7] for s, x in zip(stakes, picked)) / total_cost
+
             if not (rule["min_ev"] <= real_ev <= max_ev):
+                continue
+            if not (min_theory_ev <= syn_theory_ev <= max_ev):
                 continue
 
             odds_src = "REAL" if all(x[4] == "REAL" for x in picked) else "THEORY"
@@ -888,7 +910,10 @@ class JRASniperAI:
                     "combo": x[0],
                     "prob": round(x[1], 4),
                     "odds": round(x[2], 1),
+                    "theory_odds": round(x[5], 1),
                     "ev": round(x[3], 3),
+                    "theory_ev": round(x[6], 3),
+                    "ai_edge": round(x[7], 3),
                     "stake": int(st),
                 }
                 for x, st in zip(picked, stakes)
@@ -899,6 +924,8 @@ class JRASniperAI:
                 "prob_sum": round(prob_sum, 4),
                 "syn_odds": round(syn_odds, 2),
                 "syn_ev": round(real_ev, 3),
+                "syn_theory_ev": round(syn_theory_ev, 3),
+                "ai_edge": round(avg_ai_edge, 3),
                 "total_stake": total_cost,
                 "odds_source": odds_src,
             })
