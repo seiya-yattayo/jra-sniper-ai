@@ -26,7 +26,8 @@ LOG_COLUMNS = [
     "recorded_at", "date", "race_id", "place_name", "race_num", "race_name",
     "surface", "distance", "race_class", "post_time", "bet_type", "odds_source",
     "combos", "odds_list", "stakes", "total_stake", "prob_sum", "syn_odds",
-    "syn_ev", "bets_json", "status", "hit", "payout", "profit", "settled_at",
+    "syn_ev", "syn_theory_ev", "ai_edge", "bets_json", "status", "hit",
+    "payout", "profit", "settled_at",
 ]
 
 TEXT_COLUMNS = [
@@ -52,7 +53,8 @@ def load_log() -> pd.DataFrame:
         df["engine_version"] = df["engine_version"].replace("", "v4.1")
         for col in INT_COLUMNS:
             df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0).astype(int)
-        df["hit"] = df["hit"].astype(object)
+        for col in ["hit", "syn_theory_ev", "ai_edge"]:
+            df[col] = df[col].astype(object)
         return df[LOG_COLUMNS]
     return pd.DataFrame(columns=LOG_COLUMNS)
 
@@ -150,14 +152,14 @@ def run_robot():
         )
     )
 
-    # 締切前スナイプ対象（発走2分前〜25分前）のレースを抽出
+    # 締切前スナイプ対象（発走2分前〜20分前）のレースを抽出
     target_races = []
     for r in races:
         pdt = parse_post_dt(r["date"], r["post_time"])
         if pdt is None:
             continue
         mins_left = (pdt - current_dt).total_seconds() / 60.0
-        if (2.0 <= mins_left <= 25.0) or (force_mode and mins_left >= 2.0):
+        if (2.0 <= mins_left <= 20.0) or (force_mode and mins_left >= 2.0):
             target_races.append((r, mins_left))
 
     print(f"🎯 今回スキャン対象（締切前レース）: {len(target_races)}レース / 対象券種: {active_btypes}")
@@ -219,6 +221,8 @@ def run_robot():
                         "prob_sum": sig["prob_sum"],
                         "syn_odds": sig["syn_odds"],
                         "syn_ev": sig["syn_ev"],
+                        "syn_theory_ev": sig["syn_theory_ev"],
+                        "ai_edge": sig["ai_edge"],
                         "bets_json": json.dumps(sig["bets"], ensure_ascii=False),
                         "status": "PENDING",
                         "hit": "",
@@ -227,7 +231,10 @@ def run_robot():
                         "settled_at": "",
                     })
                     existing_keys.add((rid, bt, ENGINE_VERSION))
-                    print(f"🔥 スナイプ記録({ENGINE_VERSION}): {meta['place_name']}{meta['race_num']}R [{bt}] {combos_str} (EV={sig['syn_ev']:.2f}, 合成={sig['syn_odds']:.2f}倍)")
+                    print(
+                        f"🔥 スナイプ記録({ENGINE_VERSION}): {meta['place_name']}{meta['race_num']}R [{bt}] {combos_str} "
+                        f"(理論EV={sig['syn_theory_ev']:.2f}, 実EV={sig['syn_ev']:.2f}, 純エッジ={sig['ai_edge']:.2f}倍, オッズ={sig['syn_odds']:.1f}倍)"
+                    )
 
             time.sleep(random.uniform(0.6, 1.2))
 
