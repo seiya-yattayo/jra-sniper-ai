@@ -56,17 +56,19 @@ jobs:
             python auto_sniper.py
           fi
 
-      - name: Commit & Push updated sniper_log.csv
+      - name: Commit & Push updated logs
         run: |
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
-          if [ -f sniper_log.csv ]; then
-            git add sniper_log.csv
-            if ! git diff --staged --quiet; then
-              git commit -m "chore: update JRA sniper log ($(TZ='Asia/Tokyo' date '+%Y-%m-%d %H:%M JST'))"
-              git pull --rebase origin main || true
-              git push
-            else
-              echo "No changes to commit."
+          for f in sniper_log.csv shadow_sync_log.csv shadow_odds_log.csv; do
+            if [ -f "$f" ]; then
+              git add "$f"
             fi
+          done
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: update JRA sniper & shadow logs ($(TZ='Asia/Tokyo' date '+%Y-%m-%d %H:%M JST'))"
+            git pull --rebase origin main || true
+            git push
+          else
+            echo "No changes to commit."
           fi
