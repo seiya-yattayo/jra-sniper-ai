@@ -68,6 +68,9 @@ with col_btn:
         use_container_width=True,
     )
 
+if (now_jst().date() - target_date).days >= 14:
+    st.warning("⚠️ 14日以上前の過去日が選択されています。最新の馬DBを使用するため、当時のAI予測や的中結果の正確な再現はできません。")
+
 if run_clicked:
     date_yyyymmdd = target_date.strftime("%Y%m%d")
     date_fmt = target_date.strftime("%Y-%m-%d")
