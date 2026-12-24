@@ -1,0 +1,89 @@
+name: WIN5 Air Run (SC6)
+
+on:
+  schedule:
+    # 毎週日曜 14:30 JST (05:30 UTC): 14:50締切に向けた事前推論＆Discord通知
+    - cron: "30 5 * * 0"
+    # 毎週日曜 17:30 JST (08:30 UTC): 確定払戻＆オッズ乖離の自動照合
+    - cron: "30 8 * * 0"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "実行モード (predict / settle)"
+        required: true
+        default: "predict"
+        type: choice
+        options:
+          - predict
+          - settle
+      date:
+        description: "対象日 YYYYMMDD（空欄で当日JST）"
+        required: false
+        default: ""
+      dry_run:
+        description: "テスト実行（trueでDiscord送信・ログ保存をスキップ）"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  win5-air-run:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          if [ -f requirements.txt ]; then
+            pip install -r requirements.txt
+          else
+            pip install numpy pandas pyarrow scipy lightgbm catboost beautifulsoup4 lxml curl_cffi
+          fi
+
+      - name: Run WIN5 Sniper
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          WIN5_DISCORD_WEBHOOK_URL: ${{ secrets.WIN5_DISCORD_WEBHOOK_URL }}
+        run: |
+          MODE="${{ github.event.inputs.mode }}"
+          if [ -z "$MODE" ]; then
+            if [ "${{ github.event.schedule }}" = "30 8 * * 0" ]; then
+              MODE="settle"
+            else
+              MODE="predict"
+            fi
+          fi
+
+          ARGS="--mode $MODE"
+          if [ -n "${{ github.event.inputs.date }}" ]; then
+            ARGS="$ARGS --date ${{ github.event.inputs.date }}"
+          fi
+          if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
+            ARGS="$ARGS --dry-run"
+          fi
+
+          echo "Running: python win5_sniper.py $ARGS"
+          python win5_sniper.py $ARGS
+
+      - name: Commit WIN5 logs only
+        if: github.event.inputs.dry_run != 'true'
+        run: |
+          if [ -d win5_logs ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add win5_logs/
+            if ! git diff --cached --quiet; then
+              git commit -m "chore(win5): update air-run logs [skip ci]"
+              git push
+            fi
+          fi
