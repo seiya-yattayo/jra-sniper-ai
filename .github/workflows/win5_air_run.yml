@@ -3,7 +3,7 @@ name: WIN5 Air Run (SC6)
 on:
   schedule:
     # 毎週日曜 14:30 JST (05:30 UTC): 14:50締切に向けた事前推論＆Discord通知
-    - cron: "30 5 * * 0"
+    - cron: "15 5 * * 0"
     # 毎週日曜 17:30 JST (08:30 UTC): 確定払戻＆オッズ乖離の自動照合
     - cron: "30 8 * * 0"
   workflow_dispatch:
