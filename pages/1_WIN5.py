@@ -3,6 +3,7 @@ import sys
 import time
 import random
 import itertools
+import statistics
 import pandas as pd
 import streamlit as st
 
@@ -43,27 +44,228 @@ def fetch_answer_data(date_yyyymmdd: str, race_metas: list, existing_w5_info: di
     return {
         "checked_time": now_jst().strftime("%H:%M:%S JST"),
         "w5_info": w5_info,
-        "race_winners": race_winners,  # [[hnum, ...], ...] 5要素
+        "race_winners": race_winners,
+    }
+
+
+def build_hybrid_300(
+    race_dfs: list,
+    sc6: dict,
+    max_total_points: int = 300,
+    max_extra_boxes: int = 6,
+    min_payoff: int = 30000,
+) -> dict:
+    """
+    A案：現行SC6（最大100点）＋ 重複ゼロの本命〜中穴カバー枠（残り約200点・最大6本）
+    合計最大300点（3万円）で的中率を最大化しつつ、トリガミ（想定払戻3万円未満）を回避する。
+    """
+    # 全出走馬の勝率・市場勝率マップを作成
+    race_info = []
+    cand_horses = []
+    for df in race_dfs:
+        info = {}
+        for _, r in df.iterrows():
+            h = int(r["horse_num"])
+            info[h] = (max(float(r["p_win"]), 1e-6), max(float(r["mkt_win_prob"]), 1e-6))
+        race_info.append(info)
+
+        # カバー枠用の候補馬（AI勝率上位5頭 ∪ 市場勝率上位5頭、最大7頭）
+        top_ai = df.sort_values("p_win", ascending=False)["horse_num"].astype(int).head(5).tolist()
+        top_mkt = df.sort_values("mkt_win_prob", ascending=False)["horse_num"].astype(int).head(5).tolist()
+        merged = []
+        for h in top_ai + top_mkt:
+            if h not in merged:
+                merged.append(h)
+        cand_horses.append(merged[:7])
+
+    def eval_combo(c):
+        p_c = 1.0
+        m_c = 1.0
+        for r_i, h in enumerate(c):
+            p_h, m_h = race_info[r_i][h]
+            p_c *= p_h
+            m_c *= m_h
+        pay_c = min(600_000_000.0, 70.0 / max(m_c, 1e-12))
+        ev_raw_c = p_c * (pay_c / 100.0)
+        return p_c, pay_c, ev_raw_c
+
+    boxes = []
+    used_combos = set()
+
+    # 1. 既存SC6の買い目を主力枠としてそのまま組み込む
+    sc6_points = 0
+    sc6_hit_prob = 0.0
+    if sc6.get("bet"):
+        for b in sc6.get("boxes", []):
+            b_combos = list(itertools.product(*b["horses"]))
+            b_hit = 0.0
+            b_ev_sum = 0.0
+            for c in b_combos:
+                used_combos.add(c)
+                p_c, _, ev_c = eval_combo(c)
+                b_hit += p_c
+                b_ev_sum += ev_c
+            boxes.append({
+                "tag": "SC6主力",
+                "horses": b["horses"],
+                "points": len(b_combos),
+                "ev_adj": b.get("ev_adj"),
+                "ev_raw": round(b_ev_sum / max(1, len(b_combos)), 3),
+                "hit_prob": b_hit,
+                "purity": b.get("purity", 1.0),
+            })
+        sc6_points = len(used_combos)
+        sc6_hit_prob = sum(eval_combo(c)[0] for c in used_combos)
+
+    # 2. カバー枠用の全候補組み合わせをスコアリング
+    combo_stats = {}
+    for c in itertools.product(*cand_horses):
+        if c in used_combos:
+            continue
+        p_c, pay_c, ev_raw_c = eval_combo(c)
+        # 想定払戻3万円未満のガチガチ決着（トリガミ）は優先度を大きく下げる
+        w_pay = 1.0 if pay_c >= min_payoff else 0.15
+        ev_clip = min(1.3, max(0.4, ev_raw_c))
+        score = p_c * w_pay * (ev_clip ** 0.35)
+        combo_stats[c] = (score, p_c, pay_c, ev_raw_c)
+
+    sorted_combos = sorted(combo_stats.keys(), key=lambda x: combo_stats[x][0], reverse=True)
+
+    # 3. 重複ゼロ保証の貪欲フォーメーション生成（最大6本・合計300点上限）
+    rem_budget = max_total_points - len(used_combos)
+    for _ in range(max_extra_boxes):
+        if rem_budget <= 0:
+            break
+        avail = [c for c in sorted_combos if c not in used_combos]
+        if not avail:
+            break
+
+        ref_idx = min(len(avail) - 1, max(10, rem_budget))
+        tau = combo_stats[avail[ref_idx]][0] * 0.55
+
+        seed = avail[0]
+        box_sets = [{seed[r]} for r in range(5)]
+        box_pts = 1
+        max_box_pts = min(rem_budget, 72)
+
+        while True:
+            best_cand = None  # (avg_score, r, h, new_pts)
+            for r in range(5):
+                cur_len = len(box_sets[r])
+                new_pts = (box_pts // cur_len) * (cur_len + 1)
+                if new_pts > max_box_pts:
+                    continue
+                for h in cand_horses[r]:
+                    if h in box_sets[r]:
+                        continue
+                    lists = [sorted(box_sets[i]) if i != r else [h] for i in range(5)]
+                    delta = list(itertools.product(*lists))
+                    # 絶対条件：既存買い目（SC6および前パック）と1点も重複しない
+                    if any(c in used_combos for c in delta):
+                        continue
+                    avg_s = sum(combo_stats[c][0] for c in delta) / len(delta)
+                    if best_cand is None or avg_s > best_cand[0]:
+                        best_cand = (avg_s, r, h, new_pts)
+
+            if best_cand is None:
+                break
+            min_req = tau * 0.40 if box_pts < 4 else tau
+            if best_cand[0] < min_req:
+                break
+            _, best_r, best_h, new_pts = best_cand
+            box_sets[best_r].add(best_h)
+            box_pts = new_pts
+
+        horses_list = [sorted(s) for s in box_sets]
+        b_combos = list(itertools.product(*horses_list))
+        b_hit = 0.0
+        b_ev_sum = 0.0
+        over_30k = 0
+        for c in b_combos:
+            used_combos.add(c)
+            p_c, pay_c, ev_c = eval_combo(c)
+            b_hit += p_c
+            b_ev_sum += ev_c
+            if pay_c >= min_payoff:
+                over_30k += 1
+
+        rem_budget -= len(b_combos)
+        boxes.append({
+            "tag": "本命カバー",
+            "horses": horses_list,
+            "points": len(b_combos),
+            "ev_adj": None,
+            "ev_raw": round(b_ev_sum / max(1, len(b_combos)), 3),
+            "hit_prob": b_hit,
+            "purity": over_30k / max(1, len(b_combos)),
+        })
+
+    # 4. 全体集計
+    all_combos = sorted(used_combos)
+    total_pts = len(all_combos)
+    if total_pts == 0:
+        return {"bet": False, "reason": "有効な買い目を構成できませんでした", "boxes": [], "combos": []}
+
+    hit_sum = 0.0
+    ev_sum = 0.0
+    pay_list = []
+    for c in all_combos:
+        p_c, pay_c, ev_c = eval_combo(c)
+        hit_sum += p_c
+        ev_sum += ev_c
+        pay_list.append(pay_c)
+
+    return {
+        "bet": True,
+        "is_hybrid": True,
+        "points": total_pts,
+        "sc6_points": sc6_points,
+        "cover_points": total_pts - sc6_points,
+        "sc6_hit_prob": sc6_hit_prob,
+        "sc6_was_bet": bool(sc6.get("bet")),
+        "ev_raw": round(ev_sum / total_pts, 3),
+        "ev_adj": sc6.get("ev_adj") if sc6.get("bet") else None,
+        "hit_prob": hit_sum,
+        "purity": sum(1 for p in pay_list if p >= min_payoff) / total_pts,
+        "median_est_payoff": int(statistics.median(pay_list)),
+        "min_est_payoff": int(min(pay_list)),
+        "boxes": boxes,
+        "combos": all_combos,
     }
 
 
 st.title("🎯 WIN5 専用AIスナイパー（SC6）")
 st.caption(
-    f"モデル: v4.3残差学習流用 / 最適化: {WIN5_VERSION}（小フォーメーション6本・重複ゼロ・最大100点）｜"
+    f"モデル: v4.3残差学習流用 / 通常: {WIN5_VERSION}（最大100点）｜特別: A案300点ハイブリッド（最大300点）｜"
     "※午前中の実行時は馬体重未発表のため参考値となります"
 )
 
 # =========================================================
-# 1. リアルタイムWIN5推奨目計算（ワンタップ実行）
+# 1. モード選択＆リアルタイムWIN5推奨目計算
 # =========================================================
+mode_label = st.radio(
+    "作戦モード",
+    options=[
+        "🎯 通常モード（SC6・最大100点 / 1万円）",
+        "🔥 特別300点ハイブリッド（A案：SC6主力＋本命カバー / 最大3万円）",
+    ],
+    horizontal=True,
+)
+is_hybrid_mode = mode_label.startswith("🔥")
+
 col_date, col_btn = st.columns([1, 2])
 with col_date:
     target_date = st.date_input("対象日（デフォルト：本日）", value=now_jst().date())
 with col_btn:
     st.write("")
     st.write("")
+    btn_text = (
+        "🔥 今のオッズで300点ハイブリッドを計算"
+        if is_hybrid_mode
+        else "🎯 今のオッズでWIN5推奨目を計算"
+    )
     run_clicked = st.button(
-        "🎯 今のオッズでWIN5推奨目を計算",
+        btn_text,
         type="primary",
         use_container_width=True,
     )
@@ -117,7 +319,13 @@ if run_clicked:
             st.stop()
 
         st.write("・SC6フォーメーション（最大6本・100点上限）を最適化中...")
-        sc6 = run_sc6_optimizer(race_dfs)
+        sc6_base = run_sc6_optimizer(race_dfs)
+
+        if is_hybrid_mode:
+            st.write("・A案：本命〜中穴カバー枠（重複ゼロ・最大300点）を構築中...")
+            plan = build_hybrid_300(race_dfs, sc6_base, max_total_points=300, max_extra_boxes=6, min_payoff=30000)
+        else:
+            plan = sc6_base
 
         # 過去日またはWIN5確定済みの場合は、答え合わせ用の1着出目も自動で取得
         answer_data = None
@@ -136,10 +344,11 @@ if run_clicked:
         "date_yyyymmdd": date_yyyymmdd,
         "date_fmt": date_fmt,
         "calc_time": now_jst().strftime("%Y-%m-%d %H:%M JST"),
+        "mode_name": "🔥 特別300点ハイブリッド（A案）" if is_hybrid_mode else "🎯 通常モード（SC6）",
         "race_metas": race_metas,
         "race_dfs": race_dfs,
         "race_warnings": race_warnings,
-        "sc6": sc6,
+        "sc6": plan,
         "answer_data": answer_data,
     }
 
@@ -149,6 +358,7 @@ if run_clicked:
 res = st.session_state.get("win5_last_result")
 if res:
     sc6 = res["sc6"]
+    is_hybrid_res = bool(sc6.get("is_hybrid"))
     race_metas = res["race_metas"]
     race_dfs = res["race_dfs"]
     race_warnings = res["race_warnings"]
@@ -156,7 +366,7 @@ if res:
 
     head_c1, head_c2 = st.columns([3, 1])
     with head_c1:
-        st.subheader(f"📌 {res['date_fmt']} 推奨買い目（{res['calc_time']} 時点）")
+        st.subheader(f"📌 {res['date_fmt']} 推奨買い目｜{res['mode_name']}（{res['calc_time']} 時点）")
     with head_c2:
         if st.button("🔍 結果・出目を答え合わせ", use_container_width=True):
             with st.spinner("最新レース結果とWIN5払戻を取得中..."):
@@ -180,6 +390,9 @@ if res:
     if fb_notes:
         st.warning("⚠️ 上位人気フォールバック対象（市場勝率をそのまま使用）：\n" + "\n".join(f"- {x}" for x in fb_notes))
 
+    if is_hybrid_res and not sc6.get("sc6_was_bet"):
+        st.info("ℹ️ 通常SC6は「見送り（ケン）」判定だったため、特別モードとして全枠を本命〜中穴カバーで構成しました。")
+
     # --- 答え合わせパネル（1レース以上確定していれば表示） ---
     race_winners = answer_data["race_winners"] if answer_data else [[] for _ in range(5)]
     settled_races_cnt = sum(1 for ws in race_winners if len(ws) > 0)
@@ -191,10 +404,7 @@ if res:
         if settled_races_cnt == 0:
             st.info("まだ確定したレースがありません。1レース目の確定後に「🔍 結果・出目を答え合わせ」を押すと途中経過が見られます。")
         else:
-            # 出目サマリー文字列（例: 6 - 8 - 5 - 8 - 5）
             deme_str = " - ".join("/".join(map(str, ws)) if ws else "?" for ws in race_winners)
-
-            # 買い目全体の的中・生存チェック
             all_combos = {tuple(c) for c in sc6.get("combos", [])}
             surviving_combos = [
                 c for c in all_combos
@@ -212,7 +422,7 @@ if res:
                     st.info(f"⏸ **見送り（ケン）**｜確定出目：`{deme_str}`｜実払戻：**{pay_disp}**")
                 elif is_hit:
                     hit_boxes = [
-                        f"#{i}"
+                        f"#{i}" + (f"({b['tag']})" if b.get("tag") else "")
                         for i, b in enumerate(sc6["boxes"], 1)
                         if all(any(w in b["horses"][r] for w in race_winners[r]) for r in range(5))
                     ]
@@ -223,13 +433,12 @@ if res:
                         f"実払戻：**{pay_disp}**｜収支：**{pnl_yen:+,}円**"
                     )
                 else:
-                    # 買い目全体（6本合算）で各レースの1着馬を含んでいた数
                     race_cov = sum(
                         1 for r in range(5)
                         if any(any(w in b["horses"][r] for w in race_winners[r]) for b in sc6["boxes"])
                     )
                     st.error(
-                        f"❌ **ハズレ**（全6本合算で {race_cov}/5レースカバー）｜確定出目：`{deme_str}`｜"
+                        f"❌ **ハズレ**（全パック合算で {race_cov}/5レースカバー）｜確定出目：`{deme_str}`｜"
                         f"実払戻：**{pay_disp}**｜収支：**{-cost_yen:+,}円**"
                     )
             else:
@@ -270,7 +479,7 @@ if res:
                     "順": f"{r_i + 1}R目",
                     "レース": f"{m['place_name']}{m['race_num']}R {m['race_name']}",
                     "1着出目（馬名・人気）": win_text,
-                    "購入馬番（6本合算）": ",".join(map(str, bought_nums)) if bought_nums else "-",
+                    "購入馬番（全パック合算）": ",".join(map(str, bought_nums)) if bought_nums else "-",
                     "結果": cov_mark,
                 })
             st.dataframe(pd.DataFrame(ans_rows), use_container_width=True, hide_index=True)
@@ -278,29 +487,58 @@ if res:
     # --- 買い目メトリクス＆フォーメーション表示 ---
     if sc6["bet"]:
         m1, m2, m3, m4 = st.columns(4)
-        m1.metric("合計点数 / 金額", f"{sc6['points']}点", f"{sc6['points'] * 100:,}円")
-        m2.metric("歪み補正EV", f"{sc6['ev_adj']:.3f}", f"素EV {sc6['ev_raw']:.3f}")
-        m3.metric("想定的中率", f"{sc6['hit_prob'] * 100:.2f}%", f"純度 {sc6['purity'] * 100:.1f}%")
-        m4.metric("想定払戻中央値", f"約{sc6['median_est_payoff'] // 10000:,}万円", f"{sc6['median_est_payoff']:,}円")
+        if is_hybrid_res:
+            m1.metric(
+                "合計点数 / 金額",
+                f"{sc6['points']}点（{sc6['points'] * 100:,}円）",
+                f"SC6 {sc6['sc6_points']}点 ＋ カバー {sc6['cover_points']}点",
+            )
+            m2.metric(
+                "全体想定的中率",
+                f"{sc6['hit_prob'] * 100:.2f}%",
+                f"SC6単体 {sc6['sc6_hit_prob'] * 100:.2f}% からUP",
+            )
+            m3.metric(
+                "全体素EV",
+                f"{sc6['ev_raw']:.3f}",
+                f"3万円以上比率 {sc6['purity'] * 100:.1f}%",
+            )
+            m4.metric(
+                "想定払戻中央値",
+                f"約{sc6['median_est_payoff'] // 10000:,}万円",
+                f"最低目安 {sc6['min_est_payoff']:,}円",
+            )
+        else:
+            m1.metric("合計点数 / 金額", f"{sc6['points']}点", f"{sc6['points'] * 100:,}円")
+            m2.metric("歪み補正EV", f"{sc6['ev_adj']:.3f}", f"素EV {sc6['ev_raw']:.3f}")
+            m3.metric("想定的中率", f"{sc6['hit_prob'] * 100:.2f}%", f"純度 {sc6['purity'] * 100:.1f}%")
+            m4.metric("想定払戻中央値", f"約{sc6['median_est_payoff'] // 10000:,}万円", f"{sc6['median_est_payoff']:,}円")
 
-        st.markdown("#### 🧾 即PAT入力用フォーメーション（重複ゼロ）")
+        st.markdown(f"#### 🧾 即PAT入力用フォーメーション（全{len(sc6['boxes'])}本・重複ゼロ）")
         ipat_lines = []
         box_rows = []
         for i, b in enumerate(sc6["boxes"], 1):
             f_str = " × ".join(",".join(map(str, hs)) for hs in b["horses"])
-            ipat_lines.append(f"#{i} ({b['points']:2d}点): {f_str}")
+            tag_prefix = f"[{b['tag']}] " if b.get("tag") else ""
+            ipat_lines.append(f"#{i:2d} {tag_prefix}({b['points']:2d}点): {f_str}")
 
-            row_dict = {
-                "本数": f"#{i}",
+            row_dict = {"本数": f"#{i}"}
+            if is_hybrid_res:
+                row_dict["区分"] = b.get("tag", "")
+            row_dict.update({
                 "点数": b["points"],
                 "1R目": ",".join(map(str, b["horses"][0])),
                 "2R目": ",".join(map(str, b["horses"][1])),
                 "3R目": ",".join(map(str, b["horses"][2])),
                 "4R目": ",".join(map(str, b["horses"][3])),
                 "5R目": ",".join(map(str, b["horses"][4])),
-                "補正EV": b["ev_adj"],
-                "純度%": round(b["purity"] * 100, 1),
-            }
+            })
+            if is_hybrid_res:
+                row_dict["的中率%"] = round(b.get("hit_prob", 0.0) * 100, 2)
+                row_dict["素EV"] = b.get("ev_raw", 0.0)
+            else:
+                row_dict["補正EV"] = b["ev_adj"]
+                row_dict["純度%"] = round(b["purity"] * 100, 1)
 
             if settled_races_cnt > 0:
                 flags = [
