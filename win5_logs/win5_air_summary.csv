@@ -1,0 +1,2 @@
+﻿date,predict_time_jst,bet,points,cost_yen,hit_prob_pct,ev_adj_live,purity_pct,settled,is_hit,actual_payoff,pnl_yen,ev_adj_on_final_odds,combo_overlap_pct
+2026-12-27,2026-12-27 20:45:20,True,86,8600,0.88,1.257,89.5,False,,,,,
